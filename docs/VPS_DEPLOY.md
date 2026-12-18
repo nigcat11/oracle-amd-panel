@@ -276,8 +276,8 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8000/
 
 ## 7. 反向代理与 HTTPS
 
-推荐二选一：**Nginx + Let's Encrypt（certbot）** 或 **Caddy（自动 HTTPS）**。
-无论哪种，安全组/防火墙**只放行 80 与 443**，不要放行 8000。
+推荐三选一：**Nginx + certbot**、**Apache（httpd）+ certbot** 或 **Caddy（自动 HTTPS）**。
+无论选哪种，安全组/防火墙**只放行 80 与 443**，不要放行 8000。
 
 ### 7.1 方式 A：Nginx + certbot
 
@@ -346,7 +346,82 @@ curl -I https://your-domain.com/
 
 > 启用 HTTPS 后，建议把 `.env` 里的 `PANEL_COOKIE_SECURE=true`，然后 `systemctl restart oracle-amd-panel`。
 
-### 7.2 方式 B：Caddy（自动 HTTPS，最省心）
+### 7.2 方式 B：Apache（httpd）+ certbot
+
+1. 安装（按发行版二选一）：
+
+```bash
+# Ubuntu / Debian
+apt install -y apache2 certbot python3-certbot-apache
+a2enmod proxy proxy_http ssl headers rewrite
+
+# RHEL / CentOS Stream / Rocky Linux
+dnf install -y httpd mod_ssl certbot python3-certbot-apache
+systemctl enable --now httpd
+```
+
+2. 新建反向代理虚拟主机配置（Debian 与 RHEL 路径不同）：
+   - Debian / Ubuntu：`/etc/apache2/sites-available/oracle-amd-panel.conf`
+   - RHEL / CentOS Stream / Rocky：`/etc/httpd/conf.d/oracle-amd-panel.conf`
+
+```apache
+<VirtualHost *:80>
+    ServerName your-domain.com
+
+    ProxyPreserveHost On
+    ProxyRequests Off
+    ProxyPass / http://127.0.0.1:8000/
+    ProxyPassReverse / http://127.0.0.1:8000/
+    ProxyTimeout 120
+
+    # 透传原始访问信息给后端
+    RequestHeader set Host "your-domain.com"
+    RequestHeader set X-Real-IP "%{REMOTE_ADDR}s"
+    RequestHeader append X-Forwarded-For "%{REMOTE_ADDR}s"
+    # 证书生效后，certbot 会另生成 443 虚拟主机，请把其中的该值改为 "https"
+    RequestHeader set X-Forwarded-Proto "http"
+
+    # 本面板无需大文件上传（.pem 在浏览器本地读取），限制请求体 2MB
+    LimitRequestBody 2097152
+
+    # 如将来用到 WebSocket，可再启用模块：a2enmod proxy_wstunnel（本面板通常不需要）
+</VirtualHost>
+```
+
+3. 启用站点与自检：
+
+```bash
+# Debian / Ubuntu（使用 sites-available/sites-enabled 时）
+a2ensite oracle-amd-panel
+apachectl configtest
+systemctl reload apache2
+
+# RHEL / CentOS Stream / Rocky
+httpd -t
+systemctl reload httpd
+```
+
+预期输出：`Syntax OK`（两个发行版的自检结果均为 `Syntax OK`）。
+
+4. 申请证书（自动改写为 443 并配置 HTTP→HTTPS 跳转）：
+
+```bash
+certbot --apache -d your-domain.com
+```
+
+按提示输入邮箱、同意协议，选择把 HTTP 自动跳转到 HTTPS；certbot 会为 Apache 自动生成 443 虚拟主机与跳转规则。
+
+验证方法：
+
+```bash
+curl -I https://your-domain.com/
+```
+
+预期输出：`HTTP/2 200`（或 303），证书由 Let's Encrypt 签发。
+
+> 启用 HTTPS 后，建议把 `.env` 里的 `PANEL_COOKIE_SECURE=true`，然后 `systemctl restart oracle-amd-panel`。
+
+### 7.3 方式 C：Caddy（自动 HTTPS，最省心）
 
 1. 安装 Caddy（以发行版仓库或官方文档为准），编辑 `/etc/caddy/Caddyfile`：
 
@@ -364,7 +439,7 @@ systemctl reload caddy
 
 Caddy 会自动申请并续期证书。
 
-### 7.3 防火墙 / 安全组
+### 7.4 防火墙 / 安全组
 
 ```bash
 # Ubuntu（若使用 ufw）
