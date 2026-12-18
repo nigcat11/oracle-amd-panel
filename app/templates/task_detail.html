@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block page %}task_detail{% endblock %}
+{% block title %}任务详情 · Oracle AMD 面板{% endblock %}
+{% block content %}
+<h1>任务详情 #{{ task_id }}</h1>
+<p class="muted">每 5 秒自动刷新本地状态，不触发 OCI 调用。</p>
+
+<section class="card" id="task-summary">
+  <div class="kv">
+    <div><span>状态</span><b id="t-state">-</b></div>
+    <div><span>实例名</span><b id="t-name">-</b></div>
+    <div><span>实例 OCID</span><b id="t-ocid" class="copyable">-</b></div>
+    <div><span>Profile</span><b id="t-profile">-</b></div>
+    <div><span>可用域</span><b id="t-ad">-</b></div>
+    <div><span>镜像</span><b id="t-image">-</b></div>
+    <div><span>启动卷</span><b id="t-boot">-</b></div>
+    <div><span>最近错误</span><b id="t-error">-</b></div>
+  </div>
+  <div id="volume-hint" class="hint hidden"></div>
+  <div class="actions">
+    <button id="btn-pause" class="warn">暂停</button>
+    <button id="btn-resume" class="primary">恢复</button>
+    <button id="btn-cancel" class="danger">取消</button>
+  </div>
+  <div id="detail-msg" class="msg"></div>
+</section>
+
+<section class="card">
+  <h2>尝试记录（最近 50 条）</h2>
+  <table id="attempts-table">
+    <thead><tr><th>时间</th><th>结果</th><th>OCI 错误码</th><th>信息</th></tr></thead>
+    <tbody></tbody>
+  </table>
+</section>
+{% endblock %}

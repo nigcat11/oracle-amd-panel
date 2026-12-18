@@ -1,0 +1,175 @@
+"""SQLite 连接、WAL、幂等建表。"""
+import os
+import sqlite3
+import datetime
+from contextlib import contextmanager
+
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def utcnow() -> datetime.datetime:
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def iso(dt: datetime.datetime = None) -> str:
+    dt = dt or utcnow()
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    return dt.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def parse_iso(value: str) -> datetime.datetime:
+    if not value:
+        return None
+    v = value.strip()
+    if v.endswith("Z"):
+        v = v[:-1] + "+00:00"
+    dt = datetime.datetime.fromisoformat(v)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    return dt
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  username TEXT UNIQUE NOT NULL,
+  password_hash TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS oci_profiles (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT UNIQUE NOT NULL,
+  user_ocid TEXT NOT NULL,
+  tenancy_ocid TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  region TEXT NOT NULL,
+  home_region TEXT NOT NULL,
+  pem_enc TEXT NOT NULL,
+  validation_status TEXT,
+  last_validated_at TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS tasks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  profile_id INTEGER NOT NULL,
+  display_name TEXT NOT NULL,
+  availability_domain TEXT NOT NULL,
+  image_id TEXT NOT NULL,
+  boot_volume_gb INTEGER NOT NULL,
+  subnet_id TEXT NOT NULL,
+  retry_interval_secs INTEGER NOT NULL DEFAULT 60,
+  notify_on_success INTEGER NOT NULL DEFAULT 1,
+  state TEXT NOT NULL,
+  instance_ocid TEXT,
+  last_error TEXT,
+  consecutive_capacity INTEGER NOT NULL DEFAULT 0,
+  consecutive_429 INTEGER NOT NULL DEFAULT 0,
+  consecutive_transient INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at TEXT,
+  volume_hint_shown INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS task_attempts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id INTEGER NOT NULL,
+  attempted_at TEXT NOT NULL,
+  result TEXT NOT NULL,
+  oci_code TEXT,
+  message TEXT
+);
+
+CREATE TABLE IF NOT EXISTS smtp_configs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT UNIQUE NOT NULL,
+  host TEXT NOT NULL,
+  port INTEGER NOT NULL,
+  encryption TEXT NOT NULL,
+  username TEXT NOT NULL,
+  password_enc TEXT NOT NULL,
+  from_addr TEXT NOT NULL,
+  to_addrs TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 0,
+  last_result TEXT,
+  last_error TEXT,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS notification_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id INTEGER,
+  event_type TEXT NOT NULL,
+  idempotency_key TEXT UNIQUE NOT NULL,
+  payload_json TEXT NOT NULL,
+  status TEXT NOT NULL,
+  retry_count INTEGER NOT NULL DEFAULT 0,
+  next_retry_at TEXT,
+  last_error TEXT,
+  created_at TEXT NOT NULL,
+  sent_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_tasks_state ON tasks(state);
+CREATE INDEX IF NOT EXISTS idx_attempts_task ON task_attempts(task_id);
+CREATE INDEX IF NOT EXISTS idx_events_status ON notification_events(status);
+"""
+
+
+class Database:
+    def __init__(self, path: str):
+        self.path = path
+        parent = os.path.dirname(os.path.abspath(path))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+
+    def connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.path, timeout=30, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute("PRAGMA foreign_keys=ON")
+        return conn
+
+    def init_schema(self) -> None:
+        conn = self.connect()
+        try:
+            conn.executescript(SCHEMA)
+            conn.commit()
+        finally:
+            conn.close()
+
+    @contextmanager
+    def session(self):
+        conn = self.connect()
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    # ---- 便捷读取方法 ----
+    def one(self, sql: str, params=()):
+        conn = self.connect()
+        try:
+            return conn.execute(sql, params).fetchone()
+        finally:
+            conn.close()
+
+    def all(self, sql: str, params=()):
+        conn = self.connect()
+        try:
+            return conn.execute(sql, params).fetchall()
+        finally:
+            conn.close()

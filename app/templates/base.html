@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <title>{% block title %}Oracle AMD 面板{% endblock %}</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body data-page="{% block page %}{% endblock %}">
+  <header class="topbar">
+    <div class="brand">Oracle AMD 免费实例面板</div>
+    <nav>
+      <a href="/tasks">任务列表</a>
+      <a href="/wizard">创建向导</a>
+      <a href="/profiles">凭据管理</a>
+      <a href="/notifications">通知设置</a>
+      {% if username %}<span class="user">{{ username }}</span><a href="/logout">退出</a>{% endif %}
+    </nav>
+  </header>
+  <main>
+    {% block content %}{% endblock %}
+  </main>
+  <script src="/static/app.js"></script>
+</body>
+</html>

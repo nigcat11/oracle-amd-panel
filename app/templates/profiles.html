@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block page %}profiles{% endblock %}
+{% block title %}凭据管理 · Oracle AMD 面板{% endblock %}
+{% block content %}
+<h1>OCI 凭据管理</h1>
+<p class="muted">仅保存位于租户 home region 的 API 签名密钥。私钥使用 AES-GCM 加密存储，永不回显。</p>
+
+<section class="card">
+  <h2>添加 OCI Profile</h2>
+  <p class="guide-entry">第一次使用 OCI？
+    <a class="btn-link" href="/profiles/guide">查看《如何创建并添加 OCI Profile》教程 →</a>
+  </p>
+  <form id="profile-form" class="grid">
+    <label>名称 <input name="name" required placeholder="default"></label>
+    <label>User OCID <input name="user_ocid" required placeholder="ocid1.user..."></label>
+    <label>Tenancy OCID <input name="tenancy_ocid" required placeholder="ocid1.tenancy..."></label>
+    <label>Fingerprint <input name="fingerprint" required placeholder="aa:bb:cc:..."></label>
+    <label>Region <input name="region" required placeholder="us-ashburn-1"></label>
+    <label class="full">PEM 私钥
+      <textarea name="pem" id="pem-textarea" rows="7" required placeholder="-----BEGIN PRIVATE KEY-----"></textarea>
+    </label>
+    <div class="full pem-upload">
+      <input type="file" id="pem-file" accept=".pem,.key,.crt,application/x-pem-file,text/plain">
+      <p class="muted">可手动粘贴，或上传 .pem 私钥文件自动导入（私钥不会上传到其它地方，仅在浏览器本地读取后填入）。也支持把文件拖拽到此处。</p>
+      <p id="pem-file-status" class="msg" role="status"></p>
+    </div>
+    <div class="full actions"><button class="primary" type="submit">保存并校验</button></div>
+    <div id="profile-msg" class="msg full" role="alert"></div>
+  </form>
+</section>
+
+<section class="card">
+  <h2>已保存 Profile</h2>
+  <table id="profiles-table">
+    <thead><tr><th>ID</th><th>名称</th><th>Region</th><th>Home Region</th><th>校验状态</th><th>任务数</th></tr></thead>
+    <tbody></tbody>
+  </table>
+</section>
+{% endblock %}

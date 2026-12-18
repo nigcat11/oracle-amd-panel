@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>设置后台密码 · Oracle AMD 面板</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body data-page="setup" class="auth-page">
+  <div class="auth-card">
+    <h1>初始化面板</h1>
+    <p class="muted">首次使用，请设置后台管理员密码（至少 8 位）。</p>
+    <form id="setup-form" autocomplete="off">
+      <label>管理员用户名
+        <input type="text" name="username" value="admin" autocomplete="username">
+      </label>
+      <label>密码
+        <input type="password" name="password" id="password" autocomplete="new-password" required>
+      </label>
+      <label>确认密码
+        <input type="password" name="confirm" id="confirm" autocomplete="new-password" required>
+      </label>
+      <button type="submit" class="primary">设置并进入</button>
+      <div id="msg" class="msg" role="alert"></div>
+    </form>
+  </div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

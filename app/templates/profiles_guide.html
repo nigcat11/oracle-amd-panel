@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block page %}profiles{% endblock %}
+{% block title %}如何创建并添加 OCI Profile · Oracle AMD 面板{% endblock %}
+{% block content %}
+<h1>如何创建并添加 OCI Profile</h1>
+<p class="muted">本教程分步说明如何创建 OCI API 签名密钥，并把凭据添加到本面板。下文所有外部页面按钮均会在新标签页打开。</p>
+
+<div class="actions">
+  <a class="btn-link" href="https://cloud.oracle.com/" target="_blank" rel="noopener noreferrer">打开 OCI 控制台</a>
+  <a class="btn-link secondary" href="https://docs.oracle.com/en-us/iaas/Content/API/Concepts/apisigningkey.htm" target="_blank" rel="noopener noreferrer">OCI API 密钥官方文档</a>
+  <a class="btn-link secondary" href="https://www.oracle.com/cloud/free/" target="_blank" rel="noopener noreferrer">了解 Oracle Always Free</a>
+</div>
+
+<section class="card">
+  <h2>第一步：登录 OCI 控制台</h2>
+  <p>使用你的 Oracle Cloud 账号登录 OCI 控制台。若还没有账号，可先了解 Always Free 免费额度。</p>
+  <p>
+    <a class="btn-link" href="https://cloud.oracle.com/" target="_blank" rel="noopener noreferrer">打开 OCI 控制台首页</a>
+    <a class="btn-link secondary" href="https://www.oracle.com/cloud/free/" target="_blank" rel="noopener noreferrer">查看 Oracle Always Free 说明</a>
+  </p>
+</section>
+
+<section class="card">
+  <h2>第二步：头像 → 我的概要信息 → API 密钥</h2>
+  <p>登录后，点击右上角 <b>头像</b> → <b>我的概要信息（My profile）</b>，在左侧菜单中选择 <b>API 密钥（API Keys）</b>。</p>
+</section>
+
+<section class="card">
+  <h2>第三步：添加 API 密钥并生成密钥对</h2>
+  <p>点击 <b>添加 API 密钥（Add API key）</b> → 选择 <b>生成 API 密钥对（Generate API key pair）</b> → <b>下载私钥</b>。</p>
+  <p class="warnbox"><b>.pem 私钥只可下载一次</b>，请立即妥善保存。本面板不会替你保留明文私钥。</p>
+  <p><a class="btn-link secondary" href="https://docs.oracle.com/en-us/iaas/Content/API/Concepts/apisigningkey.htm" target="_blank" rel="noopener noreferrer">查看官方 API 密钥获取文档</a></p>
+</section>
+
+<section class="card">
+  <h2>第四步：复制配置预览中的四项信息</h2>
+  <p>点击 <b>添加（Add）</b> 后，页面会显示配置预览，请复制以下四项：</p>
+  <ul class="tutorial-list">
+    <li><b>User OCID</b></li>
+    <li><b>Tenancy OCID</b></li>
+    <li><b>Fingerprint</b></li>
+    <li><b>Region</b></li>
+  </ul>
+</section>
+
+<section class="card">
+  <h2>第五步：回到本面板填写并保存</h2>
+  <p>回到 <a href="/profiles">凭据管理</a> 页，填写：名称、User OCID、Tenancy OCID、Fingerprint、Region、PEM 私钥，然后点击 <b>保存并校验</b>。</p>
+  <p>保存时后端会用你的密钥连接 OCI 校验凭据，并读取租户 home region。</p>
+  <p><a class="btn-link" href="/profiles">前往凭据管理页</a></p>
+</section>
+
+<section class="card">
+  <h2>关键注意事项</h2>
+  <ul class="tutorial-list">
+    <li><b>Region 必须等于租户 home region</b>：否则一律拒绝保存；Always Free 资源仅在 home region 免费，在其它 region 创建将按量计费。</li>
+    <li><b>私钥安全</b>：私钥使用 AES-GCM 加密存储，接口与页面永不回显明文。</li>
+    <li><b>不要把 Console Session Token 当作 API 私钥</b>：本面板需要的是 API 签名密钥（User OCID + Fingerprint + PEM 私钥 + Tenancy OCID + Region）。</li>
+  </ul>
+  <p><a class="btn-link secondary" href="https://www.oracle.com/cloud/free/" target="_blank" rel="noopener noreferrer">了解 Oracle Always Free 说明</a></p>
+</section>
+{% endblock %}

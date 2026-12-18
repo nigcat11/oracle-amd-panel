@@ -1,0 +1,374 @@
+"""OCI 客户端封装：RealOciClient / FakeOciClient，错误分类，只读缓存与限流。"""
+import os
+import time
+import json
+import time as _time
+import hashlib
+import tempfile
+import threading
+import collections
+from contextlib import contextmanager
+
+import oci
+
+SHAPE = "VM.Standard.E2.1.Micro"
+FREE_STORAGE_LIMIT_GB = 200
+AMD_LIMIT = 2
+OS_WHITELIST = ("oracle linux", "ubuntu", "centos")
+
+# 只读调用缓存 TTL 与速率上限：call_name -> (ttl_seconds, per_minute_limit)
+READ_POLICY = {
+    "home_region": (3600, 5),
+    "availability_domains": (300, 10),
+    "images": (600, 10),
+    "free-storage": (60, 20),
+    "amd-count": (60, 20),
+}
+
+
+class RateLimitExceeded(Exception):
+    def __init__(self, retry_after: int, message: str = "操作过于频繁，请稍后再试"):
+        super().__init__(message)
+        self.retry_after = max(1, int(retry_after))
+        self.message = message
+
+
+# ------------------------- 缓存与限流 -------------------------
+_cache = {}
+_rate = collections.defaultdict(collections.deque)
+_lock = threading.RLock()
+
+
+def reset_state() -> None:
+    with _lock:
+        _cache.clear()
+        _rate.clear()
+        _clients.clear()
+        global _TEST_CLIENT
+        _TEST_CLIENT = None
+
+
+def _param_hash(params) -> str:
+    return hashlib.sha256(json.dumps(params, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
+def cached_read(profile_id, call_name, params, fn, refresh: bool = False):
+    """返回 (value, cached: bool, cached_at_epoch: float)。
+
+    缓存命中直接返回，不消耗速率；实际调用 OCI（缓存未命中或强制刷新）前检查速率，
+    超过每分钟上限抛 RateLimitExceeded 且不调用 fn。
+    """
+    ttl, per_min = READ_POLICY.get(call_name, (60, 20))
+    key = (profile_id, call_name, _param_hash(params or {}))
+    now = time.time()
+    with _lock:
+        if not refresh:
+            hit = _cache.get(key)
+            if hit is not None and (now - hit[0]) < ttl:
+                return hit[1], True, hit[0]
+        dq = _rate[(profile_id, call_name)]
+        while dq and (now - dq[0]) > 60:
+            dq.popleft()
+        if len(dq) >= per_min:
+            retry_after = int(60 - (now - dq[0])) + 1
+            raise RateLimitExceeded(retry_after)
+        dq.append(now)
+    # 真实调用放到锁外
+    value = fn()
+    with _lock:
+        _cache[key] = (now, value)
+    return value, False, now
+
+
+# ------------------------- 错误分类 -------------------------
+def classify_error(exc) -> str:
+    if isinstance(exc, oci.exceptions.ServiceError):
+        msg = (exc.message or "").lower()
+        code = exc.code or ""
+        if exc.status == 429 or code == "TooManyRequests":
+            return "rate_limit"
+        if "out of host capacity" in msg:
+            return "capacity"
+        if code == "LimitExceeded" and ("quota" in msg or "limit" in msg):
+            return "quota"
+        if exc.status in (401, 403):
+            return "auth"
+        if exc.status == 404:
+            return "not_found"
+        if exc.status >= 500:
+            return "transient_5xx"
+        return "hard"
+    if isinstance(exc, (oci.exceptions.RequestException, TimeoutError, ConnectionError)):
+        return "transient_network"
+    return "hard"
+
+
+def make_service_error(status: int, code: str, message: str):
+    # oci.exceptions.ServiceError(status, code, headers, message)
+    return oci.exceptions.ServiceError(status, code, {}, message)
+
+
+# ------------------------- 真实客户端 -------------------------
+class RealOciClient:
+    def __init__(self, profile: dict):
+        self.profile = profile
+
+    @contextmanager
+    def _config(self):
+        pem = self.profile.get("pem") or ""
+        fd, path = tempfile.mkstemp(prefix="oci_key_", suffix=".pem")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(pem)
+            os.chmod(path, 0o600)
+            cfg = {
+                "user": self.profile["user_ocid"],
+                "key_file": path,
+                "fingerprint": self.profile["fingerprint"],
+                "tenancy": self.profile["tenancy_ocid"],
+                "region": self.profile["region"],
+            }
+            yield cfg
+        finally:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+    def get_home_region(self):
+        with self._config() as cfg:
+            rc = oci.identity.RegionClient(cfg)
+            subs = rc.list_region_subscriptions(self.profile["tenancy_ocid"]).data
+            return next((s.region_name for s in subs if getattr(s, "is_home_region", False)), None)
+
+    def list_availability_domains(self):
+        with self._config() as cfg:
+            ic = oci.identity.IdentityClient(cfg)
+            resp = ic.list_availability_domains(self.profile["tenancy_ocid"])
+            return [ad.name for ad in resp.data]
+
+    def list_images(self, shape: str = SHAPE):
+        with self._config() as cfg:
+            cc = oci.core.ComputeClient(cfg)
+            resp = oci.pagination.list_call_get_all_results(
+                cc.list_images, self.profile["tenancy_ocid"], shape=shape
+            )
+            return _filter_images(resp.data)
+
+    def _sum_storage(self, compute_client, compartment_id):
+        used = 0
+        boots = oci.pagination.list_call_get_all_results(
+            compute_client.list_boot_volumes, compartment_id
+        )
+        used += sum(int(getattr(v, "size_in_gbs", 0) or 0) for v in boots.data)
+        vols = oci.pagination.list_call_get_all_results(
+            compute_client.list_volumes, compartment_id
+        )
+        used += sum(int(getattr(v, "size_in_gbs", 0) or 0) for v in vols.data)
+        return used
+
+    def fetch_free_storage(self):
+        with self._config() as cfg:
+            ic = oci.identity.IdentityClient(cfg)
+            cc = oci.core.ComputeClient(cfg)
+            tenancy = self.profile["tenancy_ocid"]
+            scope = "multi_compartment"
+            warning = None
+            try:
+                comps = oci.pagination.list_call_get_all_results(
+                    ic.list_compartments,
+                    tenancy,
+                    compartment_id_in_subtree=True,
+                    access_level="ACCESSIBLE",
+                )
+                comp_ids = [tenancy] + [c.id for c in comps.data]
+                used = sum(self._sum_storage(cc, cid) for cid in comp_ids)
+            except oci.exceptions.ServiceError as exc:
+                if exc.status in (401, 403, 404):
+                    used = self._sum_storage(cc, tenancy)
+                    scope = "single_compartment"
+                    warning = ("当前凭据无权跨 compartment 查询，统计仅覆盖配置的 compartment，"
+                               "可能不完整。请到 OCI 控制台确认总存储占用后再提交。")
+                else:
+                    raise
+            amd_count = self._count_amd(cc, tenancy)
+            return {
+                "used_gb": int(used),
+                "remaining_gb": max(0, FREE_STORAGE_LIMIT_GB - int(used)),
+                "limit_gb": FREE_STORAGE_LIMIT_GB,
+                "scope": scope,
+                "scope_warning": warning,
+                "amd_count": amd_count,
+                "amd_limit": AMD_LIMIT,
+            }
+
+    def _count_amd(self, compute_client, compartment_id):
+        resp = oci.pagination.list_call_get_all_results(
+            compute_client.list_instances, compartment_id
+        )
+        return len([
+            i for i in resp.data
+            if getattr(i, "shape", None) == SHAPE
+            and getattr(i, "lifecycle_state", None) not in ("TERMINATED", "TERMINATING")
+        ])
+
+    def launch_instance(self, compartment_id, availability_domain, image_id,
+                        boot_volume_gb, subnet_id, display_name, assign_public_ip=True):
+        from oci.core.models import (
+            LaunchInstanceDetails,
+            InstanceSourceViaImageDetails,
+            CreateVnicDetails,
+        )
+        with self._config() as cfg:
+            cc = oci.core.ComputeClient(cfg)
+            details = LaunchInstanceDetails(
+                compartment_id=compartment_id,
+                availability_domain=availability_domain,
+                shape=SHAPE,
+                display_name=display_name,
+                subnet_id=subnet_id,
+                source_details=InstanceSourceViaImageDetails(
+                    image_id=image_id,
+                    boot_volume_size_in_gbs=boot_volume_gb,
+                ),
+                create_vnic_details=CreateVnicDetails(
+                    subnet_id=subnet_id,
+                    assign_public_ip=assign_public_ip,
+                ),
+            )
+            return cc.launch_instance(details).data
+
+
+def _filter_images(images) -> list:
+    result = []
+    for im in images:
+        if getattr(im, "lifecycle_state", None) != "AVAILABLE":
+            continue
+        os_name = getattr(im, "operating_system", "") or ""
+        reason = None
+        tags = dict(getattr(im, "freeform_tags", {}) or {})
+        defined = getattr(im, "defined_tags", {}) or {}
+        flat_tags = " ".join(list(tags.keys()) + list(tags.values())).lower()
+        flat_defined = json.dumps(defined, default=str).lower()
+        if "always free" in flat_tags or "alwaysfree" in flat_tags or "always free" in flat_defined:
+            reason = "Always Free 标记"
+        elif os_name.strip().lower() in OS_WHITELIST:
+            reason = "OS 白名单"
+        else:
+            continue
+        size_mbs = int(getattr(im, "size_in_mbs", 0) or 0)
+        default_gb = max(1, int(round(size_mbs / 1024.0))) if size_mbs else 50
+        result.append({
+            "id": getattr(im, "id", None),
+            "display_name": getattr(im, "display_name", ""),
+            "operating_system": os_name,
+            "operating_system_version": getattr(im, "operating_system_version", ""),
+            "default_boot_gb": default_gb,
+            "filter_reason": reason,
+        })
+    return result
+
+
+# ------------------------- Fake 客户端（仅测试/沙盒） -------------------------
+class FakeOciClient:
+    """可配置的假客户端，禁止发起任何真实网络请求。"""
+
+    def __init__(self, home_region="us-ashburn-1", region="us-ashburn-1",
+                 availability_domains=None, images=None, used_gb=0,
+                 scope="multi_compartment", amd_count=0, launch_effects=None,
+                 storage_error=None, success_ocid="ocid1.instance.oc1..fakeFIXTURE0001"):
+        self.home_region = home_region
+        self.region = region
+        self.availability_domains = availability_domains or ["AD-1", "AD-2", "AD-3"]
+        self.images = images or [
+            {"id": "ocid1.image.oc1..fake_ol8", "display_name": "Oracle-Linux-8",
+             "operating_system": "Oracle Linux", "operating_system_version": "8",
+             "default_boot_gb": 50, "filter_reason": "OS 白名单"},
+            {"id": "ocid1.image.oc1..fake_ubuntu22", "display_name": "Canonical-Ubuntu-22.04",
+             "operating_system": "Ubuntu", "operating_system_version": "22.04",
+             "default_boot_gb": 50, "filter_reason": "OS 白名单"},
+        ]
+        self.used_gb = used_gb
+        self.scope = scope
+        self.scope_warning = None
+        if scope == "single_compartment":
+            self.scope_warning = ("当前凭据无权跨 compartment 查询，统计仅覆盖配置的 compartment，"
+                                  "可能不完整。请到 OCI 控制台确认总存储占用后再提交。")
+        self.amd_count = amd_count
+        self.launch_effects = collections.deque(launch_effects) if launch_effects else collections.deque(["success"])
+        self.storage_error = storage_error
+        self.success_ocid = success_ocid
+        self.calls = collections.Counter()
+        self.last_launch = None
+
+    def get_home_region(self):
+        self.calls["get_home_region"] += 1
+        return self.home_region
+
+    def list_availability_domains(self):
+        self.calls["availability_domains"] += 1
+        return list(self.availability_domains)
+
+    def list_images(self, shape=SHAPE):
+        self.calls["images"] += 1
+        return [dict(i) for i in self.images]
+
+    def fetch_free_storage(self):
+        self.calls["free_storage"] += 1
+        if self.storage_error is not None:
+            raise self.storage_error
+        return {
+            "used_gb": int(self.used_gb),
+            "remaining_gb": max(0, FREE_STORAGE_LIMIT_GB - int(self.used_gb)),
+            "limit_gb": FREE_STORAGE_LIMIT_GB,
+            "scope": self.scope,
+            "scope_warning": self.scope_warning,
+            "amd_count": int(self.amd_count),
+            "amd_limit": AMD_LIMIT,
+        }
+
+    def launch_instance(self, **kwargs):
+        self.calls["launch_instance"] += 1
+        self.last_launch = kwargs
+        effect = self.launch_effects.popleft() if self.launch_effects else "success"
+        if isinstance(effect, BaseException):
+            raise effect
+        if effect == "capacity":
+            raise make_service_error(400, "OutOfHostCapacity", "Out of host capacity.")
+        if effect == "rate_limit":
+            raise make_service_error(429, "TooManyRequests", "Too many requests")
+        if effect == "quota":
+            raise make_service_error(400, "LimitExceeded", "Quota limit exceeded")
+        if effect == "auth":
+            raise make_service_error(401, "NotAuthenticated", "Authentication failed")
+        if effect == "not_found":
+            raise make_service_error(404, "NotAuthorizedOrNotFound", "Resource not found")
+        if effect == "transient":
+            raise make_service_error(503, "ServiceUnavailable", "Service temporarily unavailable")
+        return {"id": self.success_ocid, "lifecycle_state": "PROVISIONING"}
+
+
+# ------------------------- 客户端工厂 -------------------------
+_clients = {}
+_TEST_CLIENT = None
+
+
+def set_test_client(client) -> None:
+    global _TEST_CLIENT
+    _TEST_CLIENT = client
+
+
+def get_client(profile: dict):
+    if _TEST_CLIENT is not None:
+        return _TEST_CLIENT
+    pid = profile.get("id")
+    if pid is not None and pid in _clients:
+        return _clients[pid]
+    client = RealOciClient(profile)
+    if pid is not None:
+        _clients[pid] = client
+    return client
+
+
+def invalidate_profile(pid) -> None:
+    _clients.pop(pid, None)

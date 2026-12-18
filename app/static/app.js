@@ -1,0 +1,453 @@
+(function () {
+  "use strict";
+
+  const CSRF = (document.querySelector('meta[name="csrf-token"]') || {}).content || "";
+
+  function esc(value) {
+    return String(value == null ? "" : value)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+
+  function setMsg(el, text, ok) {
+    if (!el) return;
+    el.textContent = text || "";
+    el.className = "msg " + (ok === true ? "ok" : ok === false ? "error" : "");
+  }
+
+  async function api(path, options) {
+    const opts = Object.assign({}, options || {});
+    opts.headers = Object.assign({ "Content-Type": "application/json" }, opts.headers || {});
+    if (opts.method && opts.method !== "GET") opts.headers["X-CSRF-Token"] = CSRF;
+    const res = await fetch(path, opts);
+    let data = null;
+    try { data = await res.json(); } catch (e) { data = null; }
+    if (res.status === 401 && data && (data.detail === "not_authenticated" || data.detail === "not_initialized")) {
+      window.location.href = data.detail === "not_initialized" ? "/setup" : "/login";
+      throw new Error("unauthorized");
+    }
+    return { status: res.status, ok: res.ok, data: data };
+  }
+
+  function fmtTime(value) {
+    if (!value) return "-";
+    return String(value).replace("T", " ").replace("Z", "").slice(0, 19);
+  }
+
+  // ---------------- setup ----------------
+  function initSetup() {
+    const form = document.getElementById("setup-form");
+    const msgEl = document.getElementById("msg");
+    form.addEventListener("submit", async function (e) {
+      e.preventDefault();
+      const data = new FormData(form);
+      const password = data.get("password") || "";
+      const confirm = data.get("confirm") || "";
+      if (password.length < 8) { setMsg(msgEl, "密码长度不得少于 8 位", false); return; }
+      if (password !== confirm) { setMsg(msgEl, "两次输入的密码不一致", false); return; }
+      const r = await api("/api/setup", {
+        method: "POST",
+        body: JSON.stringify({ username: data.get("username") || "admin", password: password, confirm: confirm }),
+      });
+      if (r.ok) { setMsg(msgEl, "设置成功，正在进入面板…", true); window.location.href = "/"; }
+      else { setMsg(msgEl, (r.data && r.data.message) || "设置失败", false); }
+    });
+  }
+
+  // ---------------- login ----------------
+  function initLogin() {
+    const form = document.getElementById("login-form");
+    const msgEl = document.getElementById("msg");
+    form.addEventListener("submit", async function (e) {
+      e.preventDefault();
+      const data = new FormData(form);
+      const r = await api("/api/auth/login", {
+        method: "POST",
+        body: JSON.stringify({ username: data.get("username") || "admin", password: data.get("password") || "" }),
+      });
+      if (r.ok) { window.location.href = "/"; }
+      else { setMsg(msgEl, (r.data && r.data.message) || "登录失败", false); }
+    });
+  }
+
+  // ---------------- profiles ----------------
+  async function initProfiles() {
+    const form = document.getElementById("profile-form");
+    const msgEl = document.getElementById("profile-msg");
+    const tbody = document.querySelector("#profiles-table tbody");
+    const pemFileInput = document.getElementById("pem-file");
+    const pemArea = form.querySelector('textarea[name="pem"]');
+    const pemStatus = document.getElementById("pem-file-status");
+
+    function looksLikePem(text) {
+      return text.indexOf("-----BEGIN") !== -1 && text.indexOf("PRIVATE KEY") !== -1;
+    }
+
+    function applyPemFile(file) {
+      if (!file || !pemArea) return;
+      const reader = new FileReader();
+      reader.onload = function (ev) {
+        const text = String((ev && ev.target && ev.target.result) || "");
+        if (looksLikePem(text)) {
+          pemArea.value = text;
+          setMsg(pemStatus, "已载入文件：" + file.name, true);
+        } else {
+          setMsg(pemStatus, "所选文件不是有效的 PEM 私钥", false);
+        }
+      };
+      reader.onerror = function () {
+        setMsg(pemStatus, "读取文件失败，请重试", false);
+      };
+      reader.readAsText(file);
+    }
+
+    if (pemFileInput) {
+      pemFileInput.addEventListener("change", function () {
+        applyPemFile(pemFileInput.files && pemFileInput.files[0]);
+      });
+      const dropZone = pemFileInput.closest(".pem-upload");
+      if (dropZone) {
+        ["dragenter", "dragover"].forEach(function (evt) {
+          dropZone.addEventListener(evt, function (e) {
+            e.preventDefault();
+            dropZone.classList.add("dragover");
+          });
+        });
+        ["dragleave", "dragend"].forEach(function (evt) {
+          dropZone.addEventListener(evt, function () {
+            dropZone.classList.remove("dragover");
+          });
+        });
+        dropZone.addEventListener("drop", function (e) {
+          e.preventDefault();
+          dropZone.classList.remove("dragover");
+          const files = e.dataTransfer && e.dataTransfer.files;
+          if (files && files[0]) applyPemFile(files[0]);
+        });
+      }
+    }
+
+    async function load() {
+      const r = await api("/api/profiles");
+      if (!r.ok) return;
+      const rows = (r.data && r.data.profiles) || [];
+      tbody.innerHTML = rows.map(function (p) {
+        return "<tr><td>" + p.id + "</td><td>" + esc(p.name) + "</td><td>" + esc(p.region) +
+          "</td><td>" + esc(p.home_region) + "</td><td>" + esc(p.validation_status) +
+          "</td><td>" + p.task_count + "</td></tr>";
+      }).join("") || '<tr><td colspan="6" class="muted">暂无 Profile</td></tr>';
+    }
+
+    form.addEventListener("submit", async function (e) {
+      e.preventDefault();
+      const data = new FormData(form);
+      const payload = {};
+      ["name", "user_ocid", "tenancy_ocid", "fingerprint", "region", "pem"].forEach(function (k) {
+        payload[k] = data.get(k);
+      });
+      const r = await api("/api/profiles", { method: "POST", body: JSON.stringify(payload) });
+      if (r.ok) {
+        setMsg(msgEl, "保存成功", true);
+        form.reset();
+        setMsg(pemStatus, "", null);
+        load();
+      } else {
+        let text = (r.data && r.data.message) || "保存失败";
+        if (r.data && r.data.home_region) text += "（home region：" + r.data.home_region + "）";
+        setMsg(msgEl, text, false);
+      }
+    });
+    load();
+  }
+
+  // ---------------- tasks list ----------------
+  function initTasks() {
+    const tbody = document.querySelector("#tasks-table tbody");
+    async function load() {
+      const r = await api("/api/tasks");
+      if (!r.ok) return;
+      const rows = (r.data && r.data.tasks) || [];
+      tbody.innerHTML = rows.map(function (t) {
+        const last = t.last_attempt ? (fmtTime(t.last_attempt.attempted_at) + " · " + esc(t.last_attempt.result)) : "-";
+        return "<tr><td>" + t.id + "</td><td>" + esc(t.display_name) + "</td><td>" + t.profile_id +
+          "</td><td><b>" + esc(t.state) + "</b></td><td>" + fmtTime(t.created_at) +
+          "</td><td>" + last + "</td><td>" + esc(t.last_error || "-") +
+          '</td><td><a href="/tasks/' + t.id + '">详情</a></td></tr>';
+      }).join("") || '<tr><td colspan="8" class="muted">暂无任务</td></tr>';
+    }
+    load();
+    setInterval(load, 10000);
+  }
+
+  // ---------------- task detail ----------------
+  function initTaskDetail() {
+    const taskId = window.location.pathname.split("/").pop();
+    const attemptBody = document.querySelector("#attempts-table tbody");
+    const hintEl = document.getElementById("volume-hint");
+    const msgEl = document.getElementById("detail-msg");
+
+    async function load() {
+      const r = await api("/api/tasks/" + taskId);
+      if (!r.ok || !r.data || !r.data.task) return;
+      const t = r.data.task;
+      document.getElementById("t-state").textContent = t.state;
+      document.getElementById("t-name").textContent = t.display_name;
+      document.getElementById("t-ocid").textContent = t.instance_ocid || "-";
+      document.getElementById("t-profile").textContent = t.profile_id;
+      document.getElementById("t-ad").textContent = t.availability_domain;
+      document.getElementById("t-image").textContent = t.image_id;
+      document.getElementById("t-boot").textContent = t.boot_volume_gb + " GB";
+      document.getElementById("t-error").textContent = t.last_error || "-";
+      if (t.volume_hint) { hintEl.textContent = t.volume_hint; hintEl.classList.remove("hidden"); }
+      else { hintEl.classList.add("hidden"); }
+      const attempts = t.attempts || [];
+      attemptBody.innerHTML = attempts.map(function (a) {
+        return "<tr><td>" + fmtTime(a.attempted_at) + "</td><td>" + esc(a.result) +
+          "</td><td>" + esc(a.oci_code || "-") + "</td><td>" + esc(a.message || "-") + "</td></tr>";
+      }).join("") || '<tr><td colspan="4" class="muted">暂无尝试记录</td></tr>';
+    }
+
+    async function action(name) {
+      const r = await api("/api/tasks/" + taskId + "/" + name, { method: "POST", body: "{}" });
+      if (r.ok) { setMsg(msgEl, "操作成功", true); load(); }
+      else { setMsg(msgEl, (r.data && r.data.message) || "操作失败", false); }
+    }
+    document.getElementById("btn-pause").addEventListener("click", function () { action("pause"); });
+    document.getElementById("btn-resume").addEventListener("click", function () { action("resume"); });
+    document.getElementById("btn-cancel").addEventListener("click", function () { action("cancel"); });
+    load();
+    setInterval(load, 5000);
+  }
+
+  // ---------------- wizard ----------------
+  function initWizard() {
+    const state = { profiles: [], selectedProfile: null, ads: [], image: null, storage: null, boot: null };
+
+    function goto(step) {
+      document.querySelectorAll(".step-panel").forEach(function (p) {
+        p.classList.toggle("hidden", p.getAttribute("data-panel") !== String(step));
+      });
+      document.querySelectorAll(".wizard-steps .step").forEach(function (s) {
+        s.classList.toggle("active", s.getAttribute("data-step") === String(step));
+      });
+    }
+
+    const profileSel = document.getElementById("w-profile");
+    const adSel = document.getElementById("w-ad");
+    const noProfile = document.getElementById("no-profile");
+
+    async function loadProfiles() {
+      const r = await api("/api/profiles");
+      if (!r.ok) return;
+      state.profiles = ((r.data && r.data.profiles) || []).filter(function (p) {
+        return p.validation_status === "validated";
+      });
+      if (!state.profiles.length) {
+        profileSel.innerHTML = "";
+        noProfile.classList.remove("hidden");
+        document.getElementById("w-next-1").disabled = true;
+        return;
+      }
+      noProfile.classList.add("hidden");
+      profileSel.innerHTML = '<option value="">请选择 Profile</option>' + state.profiles.map(function (p) {
+        return '<option value="' + p.id + '">' + esc(p.name) + " (" + esc(p.region) + ")</option>";
+      }).join("");
+    }
+
+    profileSel.addEventListener("change", async function () {
+      const id = profileSel.value;
+      state.selectedProfile = id ? Number(id) : null;
+      adSel.innerHTML = "";
+      if (!id) return;
+      const r = await api("/api/profiles/" + id + "/availability-domains");
+      if (!r.ok) { setMsg(document.getElementById("w-msg-1"), (r.data && r.data.message) || "加载可用域失败", false); return; }
+      state.ads = (r.data && r.data.availability_domains) || [];
+      adSel.innerHTML = state.ads.map(function (a) { return '<option value="' + esc(a.name) + '">' + esc(a.name) + "</option>"; }).join("");
+    });
+
+    document.getElementById("w-next-1").addEventListener("click", async function () {
+      const m = document.getElementById("w-msg-1");
+      if (!state.selectedProfile) { setMsg(m, "请选择 Profile", false); return; }
+      if (!adSel.value) { setMsg(m, "请选择可用域", false); return; }
+      setMsg(m, "");
+      goto(2);
+      await loadImages();
+    });
+
+    async function loadImages() {
+      const box = document.getElementById("w-images");
+      box.innerHTML = "加载中…";
+      const r = await api("/api/profiles/" + state.selectedProfile + "/images?shape=VM.Standard.E2.1.Micro");
+      if (!r.ok) { box.innerHTML = ""; setMsg(document.getElementById("w-msg-2"), (r.data && r.data.message) || "加载镜像失败", false); return; }
+      const images = (r.data && r.data.images) || [];
+      state.images = images;
+      if (!images.length) { box.innerHTML = '<p class="muted">没有可用的免费合格镜像</p>'; return; }
+      document.getElementById("image-filter-note").textContent = "筛选依据：" + (images[0].filter_reason || "OS 白名单");
+      box.innerHTML = images.map(function (im, idx) {
+        return '<div class="image-item" data-idx="' + idx + '"><b>' + esc(im.display_name) + "</b><br>" +
+          '<span class="muted">' + esc(im.operating_system) + " " + esc(im.operating_system_version) +
+          " · 默认 " + im.default_boot_gb + " GB</span></div>";
+      }).join("");
+      box.querySelectorAll(".image-item").forEach(function (el) {
+        el.addEventListener("click", function () {
+          box.querySelectorAll(".image-item").forEach(function (x) { x.classList.remove("selected"); });
+          el.classList.add("selected");
+          state.image = state.images[Number(el.getAttribute("data-idx"))];
+        });
+      });
+    }
+
+    document.getElementById("w-prev-2").addEventListener("click", function () { goto(1); });
+    document.getElementById("w-next-2").addEventListener("click", async function () {
+      const m = document.getElementById("w-msg-2");
+      if (!state.image) { setMsg(m, "请选择镜像", false); return; }
+      setMsg(m, "");
+      goto(3);
+      await loadStorage(false);
+    });
+
+    function renderStorage(data) {
+      state.storage = data;
+      const box = document.getElementById("w-storage");
+      box.innerHTML =
+        "<div><span>已用存储</span><b>" + data.used_gb + " GB</b></div>" +
+        "<div><span>剩余免费存储</span><b>" + data.remaining_gb + " GB</b></div>" +
+        "<div><span>统计范围</span><b>" + esc(data.scope) + "</b></div>" +
+        "<div><span>AMD 实例</span><b>" + data.amd_count + " / " + data.amd_limit + "</b></div>" +
+        (data.cached ? '<div><span>数据来源</span><b>缓存（' + fmtTime(data.cached_at) + "）</b></div>" : "");
+      const warn = document.getElementById("w-tighten");
+      if (data.scope === "single_compartment") {
+        warn.textContent = (data.scope_warning || "") + " 统计范围不完整，已收紧可分配额度至 50 GB；如需更大启动卷，请在控制台确认总占用后手动调整。";
+        warn.classList.remove("hidden");
+      } else { warn.classList.add("hidden"); }
+      const boot = document.getElementById("w-boot");
+      const maxGb = data.max_boot_gb != null ? data.max_boot_gb : data.remaining_gb;
+      boot.min = state.image ? state.image.default_boot_gb : 1;
+      boot.max = Math.max(boot.min, maxGb);
+      if (!boot.value) boot.value = boot.min;
+    }
+
+    async function loadStorage(refresh) {
+      const m = document.getElementById("w-msg-3");
+      setMsg(m, "");
+      const url = "/api/profiles/" + state.selectedProfile + "/free-storage" + (refresh ? "?refresh=1" : "");
+      const r = await api(url);
+      if (r.status === 429) { setMsg(m, "操作过于频繁，请稍后再试（Retry-After " + (r.data ? "" : "") + "）", false); return; }
+      if (!r.ok) { setMsg(m, (r.data && r.data.message) || "加载剩余额度失败", false); return; }
+      renderStorage(r.data);
+    }
+
+    document.getElementById("w-refresh").addEventListener("click", function () { loadStorage(true); });
+    document.getElementById("w-prev-3").addEventListener("click", function () { goto(2); });
+    document.getElementById("w-next-3").addEventListener("click", function () {
+      const m = document.getElementById("w-msg-3");
+      const boot = document.getElementById("w-boot");
+      const val = Number(boot.value);
+      const min = Number(boot.min);
+      const max = Number(boot.max);
+      if (!val || val < min) { setMsg(m, "启动卷不得低于镜像默认值 " + min + " GB", false); return; }
+      if (val > max) { setMsg(m, "启动卷不得超过允许上限 " + max + " GB", false); return; }
+      state.boot = val;
+      setMsg(m, "");
+      document.getElementById("w-summary").innerHTML =
+        "<div><span>Profile</span><b>" + esc(profileSel.options[profileSel.selectedIndex].text) + "</b></div>" +
+        "<div><span>可用域</span><b>" + esc(adSel.value) + "</b></div>" +
+        "<div><span>镜像</span><b>" + esc(state.image.display_name) + "</b></div>" +
+        "<div><span>启动卷</span><b>" + val + " GB</b></div>";
+      goto(4);
+    });
+
+    document.getElementById("w-prev-4").addEventListener("click", function () { goto(3); });
+    document.getElementById("w-submit").addEventListener("click", async function () {
+      const m = document.getElementById("w-msg-4");
+      if (state.storage && state.storage.amd_count >= state.storage.amd_limit) {
+        setMsg(m, "AMD 免费实例配额已满（" + state.storage.amd_limit + "/" + state.storage.amd_limit + "）", false); return;
+      }
+      const payload = {
+        profile_id: state.selectedProfile,
+        display_name: document.getElementById("w-name").value || "amd-free-1",
+        availability_domain: adSel.value,
+        image_id: state.image.id,
+        boot_volume_gb: state.boot,
+        subnet_id: document.getElementById("w-subnet").value,
+        retry_interval_secs: Number(document.getElementById("w-retry").value || 60),
+        notify_on_success: document.getElementById("w-notify").checked,
+        assign_public_ip: document.getElementById("w-publicip").checked,
+      };
+      if (!payload.subnet_id) { setMsg(m, "请填写 Subnet OCID", false); return; }
+      const r = await api("/api/tasks", { method: "POST", body: JSON.stringify(payload) });
+      if (r.ok) { window.location.href = "/tasks/" + r.data.task.id; }
+      else { setMsg(m, (r.data && r.data.message) || "提交失败", false); }
+    });
+
+    loadProfiles();
+  }
+
+  // ---------------- notifications ----------------
+  function initNotifications() {
+    const form = document.getElementById("smtp-form");
+    const msgEl = document.getElementById("smtp-msg");
+    const tbody = document.querySelector("#logs-table tbody");
+
+    function payloadFromForm() {
+      const data = new FormData(form);
+      return {
+        name: data.get("name") || "default",
+        host: data.get("host"),
+        port: Number(data.get("port") || 587),
+        encryption: data.get("encryption"),
+        username: data.get("username"),
+        password: data.get("password"),
+        from_addr: data.get("from_addr"),
+        to_addrs: data.get("to_addrs"),
+        enabled: data.get("enabled") === "on",
+      };
+    }
+
+    form.addEventListener("submit", async function (e) {
+      e.preventDefault();
+      const r = await api("/api/notifications/smtp", { method: "POST", body: JSON.stringify(payloadFromForm()) });
+      if (r.ok) { setMsg(msgEl, "配置已保存", true); loadLogs(); }
+      else { setMsg(msgEl, (r.data && r.data.message) || "保存失败", false); }
+    });
+
+    document.getElementById("smtp-test").addEventListener("click", async function () {
+      setMsg(msgEl, "正在发送测试邮件…", null);
+      const r = await api("/api/notifications/smtp/test", { method: "POST", body: JSON.stringify(payloadFromForm()) });
+      if (r.ok && r.data && r.data.ok) { setMsg(msgEl, "发送成功", true); }
+      else {
+        const d = (r.data || {});
+        setMsg(msgEl, "失败阶段 [" + (d.stage || "send") + "]：" + (d.message || "未知错误"), false);
+      }
+    });
+
+    async function loadLogs() {
+      const r = await api("/api/notifications/logs");
+      if (!r.ok) return;
+      const logs = (r.data && r.data.logs) || [];
+      tbody.innerHTML = logs.map(function (l) {
+        return "<tr><td>" + fmtTime(l.created_at) + "</td><td>" + (l.task_id == null ? "-" : l.task_id) +
+          "</td><td>" + esc(l.event_type) + "</td><td>" + esc(l.status) + "</td><td>" + l.retry_count +
+          "</td><td>" + esc(l.last_error || "-") + "</td></tr>";
+      }).join("") || '<tr><td colspan="6" class="muted">暂无记录</td></tr>';
+    }
+    loadLogs();
+  }
+
+  const inits = {
+    setup: initSetup,
+    login: initLogin,
+    profiles: initProfiles,
+    tasks: initTasks,
+    task_detail: initTaskDetail,
+    wizard: initWizard,
+    notifications: initNotifications,
+  };
+
+  document.addEventListener("DOMContentLoaded", function () {
+    const page = document.body.getAttribute("data-page");
+    if (inits[page]) {
+      try { inits[page](); } catch (e) { console.error(e); }
+    }
+  });
+})();

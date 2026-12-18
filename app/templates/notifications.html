@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block page %}notifications{% endblock %}
+{% block title %}通知设置 · Oracle AMD 面板{% endblock %}
+{% block content %}
+<h1>邮件通知设置</h1>
+<p class="muted">同一时间仅允许一套启用的 SMTP 配置，保存时会原子切换。密码加密存储、不回显。</p>
+
+<section class="card">
+  <h2>SMTP 配置</h2>
+  <form id="smtp-form" class="grid">
+    <label>配置名称 <input name="name" value="default"></label>
+    <label>SMTP 主机 <input name="host" placeholder="smtp.qq.com"></label>
+    <label>端口 <input name="port" type="number" value="465"></label>
+    <label>加密方式
+      <select name="encryption">
+        <option value="ssl">SSL/TLS</option>
+        <option value="starttls">STARTTLS</option>
+        <option value="none">无</option>
+      </select>
+    </label>
+    <label>用户名 <input name="username"></label>
+    <label>密码 / 授权码 <input name="password" type="password" placeholder="留空表示不修改"></label>
+    <label>发件人 <input name="from_addr" placeholder="you@example.com"></label>
+    <label>收件人（逗号分隔） <input name="to_addrs" placeholder="a@example.com,b@example.com"></label>
+    <label class="inline full"><input type="checkbox" name="enabled" checked> 启用此配置</label>
+    <div class="full actions">
+      <button type="button" id="smtp-test">发送测试邮件</button>
+      <button type="submit" class="primary">保存配置</button>
+    </div>
+    <div id="smtp-msg" class="msg full"></div>
+  </form>
+</section>
+
+<section class="card">
+  <h2>发送记录（最近 50 条）</h2>
+  <table id="logs-table">
+    <thead><tr><th>时间</th><th>任务</th><th>事件</th><th>状态</th><th>重试</th><th>错误</th></tr></thead>
+    <tbody></tbody>
+  </table>
+</section>
+{% endblock %}

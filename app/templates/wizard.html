@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block page %}wizard{% endblock %}
+{% block title %}创建向导 · Oracle AMD 面板{% endblock %}
+{% block content %}
+<h1>创建免费 AMD 实例</h1>
+<div class="wizard-steps">
+  <span class="step active" data-step="1">1 选择 Profile / AD</span>
+  <span class="step" data-step="2">2 选择镜像</span>
+  <span class="step" data-step="3">3 启动卷</span>
+  <span class="step" data-step="4">4 确认</span>
+</div>
+
+<section class="card step-panel" data-panel="1">
+  <h2>步骤 1：选择 Profile 与可用域</h2>
+  <p class="muted">仅展示已通过 home region 校验的 Profile。免费 AMD 实例通常仅在一个 AD 有配额。</p>
+  <label>Profile <select id="w-profile"><option value="">加载中…</option></select></label>
+  <p id="no-profile" class="warnbox hidden">请先添加位于 home region 的 OCI Profile。</p>
+  <label>可用域 <select id="w-ad"></select></label>
+  <div class="actions"><button class="primary" id="w-next-1">下一步</button></div>
+  <div class="msg" id="w-msg-1"></div>
+</section>
+
+<section class="card step-panel hidden" data-panel="2">
+  <h2>步骤 2：选择免费合格镜像</h2>
+  <p class="muted" id="image-filter-note"></p>
+  <div id="w-images" class="images"></div>
+  <div class="actions"><button id="w-prev-2">上一步</button><button class="primary" id="w-next-2">下一步</button></div>
+  <div class="msg" id="w-msg-2"></div>
+</section>
+
+<section class="card step-panel hidden" data-panel="3">
+  <h2>步骤 3：设置启动卷</h2>
+  <div id="w-storage" class="kv"></div>
+  <label>启动卷大小（GB） <input type="number" id="w-boot" min="1" step="1"></label>
+  <p id="w-tighten" class="warnbox hidden"></p>
+  <div class="actions">
+    <button id="w-prev-3">上一步</button>
+    <button id="w-refresh">刷新剩余额度</button>
+    <button class="primary" id="w-next-3">下一步</button>
+  </div>
+  <div class="msg" id="w-msg-3"></div>
+</section>
+
+<section class="card step-panel hidden" data-panel="4">
+  <h2>步骤 4：确认并提交</h2>
+  <label>实例名称 <input id="w-name" value="amd-free-1"></label>
+  <label>Subnet OCID <input id="w-subnet" placeholder="ocid1.subnet..."></label>
+  <label>重试间隔（秒） <input type="number" id="w-retry" value="60" min="60"></label>
+  <label class="inline"><input type="checkbox" id="w-notify" checked> 成功后发送邮件通知</label>
+  <label class="inline"><input type="checkbox" id="w-publicip" checked> 使用临时公网 IP（ephemeral），随实例终止自动释放；不会申请保留公网 IP（reserved，未绑定也计费）。</label>
+  <div id="w-summary" class="kv"></div>
+  <div class="actions"><button id="w-prev-4">上一步</button><button class="primary" id="w-submit">提交创建任务</button></div>
+  <div class="msg" id="w-msg-4"></div>
+</section>
+{% endblock %}
