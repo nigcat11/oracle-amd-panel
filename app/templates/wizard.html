@@ -1,21 +1,33 @@
 {% extends "base.html" %}
 {% block page %}wizard{% endblock %}
-{% block title %}创建向导 · Oracle AMD 面板{% endblock %}
+{% block title %}创建向导 · Oracle 免费实例面板{% endblock %}
 {% block content %}
-<h1>创建免费 AMD 实例</h1>
+<h1>创建免费实例（AMD / ARM）</h1>
 <div class="wizard-steps">
-  <span class="step active" data-step="1">1 选择 Profile / AD</span>
+  <span class="step active" data-step="1">1 类型 / Profile / AD</span>
   <span class="step" data-step="2">2 选择镜像</span>
   <span class="step" data-step="3">3 启动卷</span>
   <span class="step" data-step="4">4 确认</span>
 </div>
 
 <section class="card step-panel" data-panel="1">
-  <h2>步骤 1：选择 Profile 与可用域</h2>
-  <p class="muted">仅展示已通过 home region 校验的 Profile。免费 AMD 实例通常仅在一个 AD 有配额。</p>
+  <h2>步骤 1：选择实例类型、Profile 与可用域</h2>
+  <p class="muted">仅展示已通过 home region 校验的 Profile。免费实例（AMD/ARM）通常仅在一个 AD 有配额。</p>
   <label>Profile <select id="w-profile"><option value="">加载中…</option></select></label>
   <p id="no-profile" class="warnbox hidden">请先添加位于 home region 的 OCI Profile。</p>
   <label>可用域 <select id="w-ad"></select></label>
+  <label>实例类型
+    <select id="w-instance-type">
+      <option value="amd">AMD · VM.Standard.E2.1.Micro（固定 1 OCPU / 1 GB，最多 2 台）</option>
+      <option value="arm">ARM · VM.Standard.A1.Flex（弹性 1–4 OCPU / 1–24 GB，租户合计 4 OCPU / 24 GB）</option>
+    </select>
+  </label>
+  <div id="w-arm-tip" class="warnbox hidden">⚠️ 提示：只有升级号（已升级账号）才有 4 OCPU / 24 GB 的免费 Ampere A1 额度；免费试用号通常无法创建满配 ARM 实例。</div>
+  <div id="w-arm-config" class="hidden">
+    <label>OCPU（1–4 整数）<input type="number" id="w-ocpus" min="1" max="4" step="1" value="1"></label>
+    <label>内存（GB，1–24 整数）<input type="number" id="w-mem" min="1" max="24" step="1" value="6"></label>
+    <p id="w-arm-quota" class="muted"></p>
+  </div>
   <div class="actions"><button class="primary" id="w-next-1">下一步</button></div>
   <div class="msg" id="w-msg-1"></div>
 </section>
@@ -43,7 +55,7 @@
 
 <section class="card step-panel hidden" data-panel="4">
   <h2>步骤 4：确认并提交</h2>
-  <label>实例名称 <input id="w-name" value="amd-free-1"></label>
+  <label>实例名称 <input id="w-name" value="free-instance-1"></label>
   <label>Subnet OCID <input id="w-subnet" placeholder="ocid1.subnet..."></label>
   <label>重试间隔（秒） <input type="number" id="w-retry" value="60" min="60"></label>
   <label class="inline"><input type="checkbox" id="w-notify" checked> 成功后发送邮件通知</label>

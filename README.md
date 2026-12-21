@@ -1,8 +1,9 @@
 # Oracle Cloud 免费 AMD 实例自动创建与可视化管理面板
 
 一个轻量化、自托管的单 Python 服务：通过可视化界面配置 OCI API 签名凭据，创建并持续重试
-“免费 AMD 实例”（`VM.Standard.E2.1.Micro`）创建任务，严格约束 Always Free 额度，并通过
-用户配置的 SMTP 发送成功 / 失败通知。
+Oracle Always Free 的“免费实例”创建任务，同时支持 **AMD Micro（`VM.Standard.E2.1.Micro`）**
+与 **ARM Ampere A1.Flex（`VM.Standard.A1.Flex`）**，严格约束免费额度，并通过用户配置的 SMTP
+发送成功 / 失败通知。
 
 - 后端：FastAPI + Uvicorn + SQLite + OCI Python SDK
 - 前端：Jinja2 + 原生 JavaScript（`fetch`），**无 Node 构建链、无 CDN 外链**
@@ -76,19 +77,20 @@ sudo journalctl -u oracle-amd-panel -f
 
 ## 5. 创建向导与免费额度约束
 
-创建向导 4 步：
+创建向导 4 步（AMD / ARM 通用）：
 
-1. **选择 Profile 与 AD**：仅展示已通过 home region 校验的 Profile；提示“免费 AMD 实例通常仅在一个 AD 有配额”。
-2. **选择镜像**：仅展示官方免费合格镜像（Oracle Linux / Ubuntu / CentOS，`AVAILABLE` 状态，优先 Always Free 标记），并显示默认启动卷 GB。
+1. **选择实例类型与 Profile / AD**：实例类型支持 **AMD**（`VM.Standard.E2.1.Micro`，固定 1 OCPU / 1 GB，最多 2 台）与 **ARM**（`VM.Standard.A1.Flex`，弹性 1–4 OCPU、1–24 GB，租户合计 4 OCPU / 24 GB）。选择 ARM 时会显示醒目提示：“只有升级号（已升级账号）才有 4 OCPU / 24 GB 的免费 Ampere A1 额度；免费试用号通常无法创建满配 ARM 实例。”并展示 ARM 已用额度；仅展示已通过 home region 校验的 Profile。
+2. **选择镜像**：按所选实例类型对应的 shape（ARM 使用 `VM.Standard.A1.Flex`）拉取架构兼容的免费合格镜像（Oracle Linux / Ubuntu / CentOS，`AVAILABLE` 状态，优先 Always Free 标记），并显示默认启动卷 GB。
 3. **启动卷**：显示剩余免费存储、统计范围（`scope`）与警告。启动卷不得低于镜像默认值、不超过允许上限；
-   `scope == "single_compartment"`（权限不足无法跨 compartment 统计）时上限收紧为 50 GB。
+   `scope == "single_compartment"`（权限不足无法跨 compartment 统计）时上限收紧为 50 GB。存储 200 GB 额度对 AMD/ARM 一致。
 4. **确认**：实例名、Subnet OCID、重试间隔、成功后邮件、临时公网 IP。公网 IP 文案固定为
    “使用临时公网 IP（ephemeral），随实例终止自动释放；不会申请保留公网 IP（reserved，未绑定也计费）。”
 
 免费额度硬约束（每次 `POST /api/tasks` 都由后端实时复核，前端标志不作放行依据）：
 
-- AMD Micro 每租户最多 **2 台**；
-- 免费存储总量 **≤ 200 GB**（启动卷 + 块卷）；
+- **AMD**：`VM.Standard.E2.1.Micro` 每租户最多 **2 台**（固定 1 OCPU / 1 GB）；
+- **ARM**：`VM.Standard.A1.Flex` 所有实例 OCPU 之和 **≤ 4**、内存之和 **≤ 24 GB**（含本次请求）；`ocpus` 取 1–4、`memory_gb` 取 1–24 的整数，不强制 OCPU:内存 = 1:6；
+- 免费存储总量 **≤ 200 GB**（启动卷 + 块卷，AMD/ARM 共享）；
 - 启动卷 **不低于镜像默认值**；
 - 仅 **home region** 免费；非 home region Profile 一律拒绝保存；
 - 免费存储查询失败默认阻止提交，不提供“忽略并继续”。
@@ -184,7 +186,9 @@ Oracle Always Free 实例若 **7 天 CPU 利用率低于 20% 可能被回收**�
   也不要自行申请 reserved IP；请到“公网 IP → 保留公网 IP”页面自行检查并释放。
 - **启动卷**：终止实例默认保留启动卷；200 GB 免费额度是**租户级共享**；超出按量计费；本工具不自动删除卷。
 - **AMD 配额**：每租户最多 2 台 `VM.Standard.E2.1.Micro`；已有 2 台时本工具阻止创建；在其他工具中创建的 AMD 实例也计入配额。
-- **CPU 闲置回收**：7 天 CPU 利用率低于 20% 可能被回收；本工具不负责保活。
+- **ARM 配额**：`VM.Standard.A1.Flex` 免费额度为租户级合计 **4 OCPU / 24 GB**；本工具按所有运行中 ARM 实例的 OCPU 与内存之和校验，超限阻止创建；在其他工具中创建的 ARM 实例也计入。
+- **只有升级号才有 4 OCPU / 24 GB**：Oracle Always Free 的 Ampere A1 4 OCPU / 24 GB 通常仅对**升级账号（Pay As You Go）**开放；免费试用号/纯免费账号往往无法创建满配 ARM 实例，请以 OCI 控制台实际配额为准。
+- **CPU 闲置回收**：7 天 CPU 利用率低于 20% 可能被回收（AMD/ARM 均适用）；本工具不负责保活。
 - **不提供绕过**：本工具不提供任何忽略免费校验的选项；如需付费资源，请使用 OCI 控制台或其他工具并自行确认计费。
 - **统计范围**：免费存储统计在权限不足时仅覆盖配置的 compartment，并收紧可分配额度；请在提交前到控制台核对总占用。
 
@@ -210,5 +214,6 @@ OCI 的 “API Token” 实际是 **API 签名密钥**（User OCID + Fingerprint
 - 只读缓存：`list_region_subscriptions`（home region）、`list_availability_domains`、`list_images`、`free-storage`（boot+volumes+instances）
   均带进程内 TTL 缓存与每分钟速率限制；缓存命中响应含 `cached: true` 与 `cached_at`；超限返回 429 且附 `Retry-After`。
 - 公网 IP：仅通过 `assign_public_ip=True` 获取 ephemeral IP，代码中不存在 reserved / 保留公网 IP 创建调用。
+- 实例规格：AMD 使用 `VM.Standard.E2.1.Micro`（不传 shape_config）；ARM 使用 `VM.Standard.A1.Flex` 并通过 `LaunchInstanceShapeConfigDetails(ocpus=..., memory_in_gbs=...)` 传入弹性规格。`tasks` 表新增 `instance_type / shape / ocpus / memory_gb` 列，旧库启动时自动 `ALTER TABLE` 迁移（默认回填为 AMD）。
 - 防绕过：所有创建请求在后端实时复核免费额度；请求若携带禁用字段一律 400 拒绝（清单集中维护于 `app/forbidden.py`）。
 - `.env` 仅含系统级配置；OCI 凭据与 SMTP 密码全部由前端录入并加密入库。

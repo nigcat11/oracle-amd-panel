@@ -125,15 +125,15 @@ def availability_domains(request: Request, profile_id: int):
         profile_id, "availability_domains", {}, client.list_availability_domains
     )
     return {"availability_domains": [{"name": a} for a in ads],
-            "domain_hint": "免费 AMD 实例通常仅在一个 AD 有配额"}
+            "domain_hint": "免费实例（AMD/ARM）通常仅在一个 AD 有配额"}
 
 
 @router.get("/{profile_id}/images")
-def images(request: Request, profile_id: int, shape: str = oci_client.SHAPE):
+def images(request: Request, profile_id: int, shape: str = oci_client.SHAPE_AMD):
     row, creds = _get_client_for(request, profile_id)
     client = oci_client.get_client(creds)
     data, cached, cached_at = oci_client.cached_read(
-        profile_id, "images", {"shape": shape}, client.list_images
+        profile_id, "images", {"shape": shape}, lambda: client.list_images(shape)
     )
     return {"images": data, "cached": bool(cached),
             "cached_at": quota._epoch_to_iso(cached_at)}

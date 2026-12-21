@@ -221,7 +221,14 @@
 
   // ---------------- wizard ----------------
   function initWizard() {
-    const state = { profiles: [], selectedProfile: null, ads: [], image: null, storage: null, boot: null };
+    const SHAPE_AMD = "VM.Standard.E2.1.Micro";
+    const SHAPE_ARM = "VM.Standard.A1.Flex";
+    const state = {
+      profiles: [], selectedProfile: null, ads: [], images: [], image: null,
+      storage: null, boot: null, instanceType: "amd", armOcpus: 1, armMem: 6,
+    };
+
+    function shapeForType(t) { return t === "arm" ? SHAPE_ARM : SHAPE_AMD; }
 
     function goto(step) {
       document.querySelectorAll(".step-panel").forEach(function (p) {
@@ -235,6 +242,50 @@
     const profileSel = document.getElementById("w-profile");
     const adSel = document.getElementById("w-ad");
     const noProfile = document.getElementById("no-profile");
+    const typeSel = document.getElementById("w-instance-type");
+    const armTip = document.getElementById("w-arm-tip");
+    const armConfig = document.getElementById("w-arm-config");
+    const ocpusInput = document.getElementById("w-ocpus");
+    const memInput = document.getElementById("w-mem");
+    const armQuotaEl = document.getElementById("w-arm-quota");
+
+    function updateArmQuota(data) {
+      if (!armQuotaEl) return;
+      if (state.instanceType !== "arm") { armQuotaEl.textContent = ""; return; }
+      if (!data) { armQuotaEl.textContent = "进入下一步后将展示 ARM 免费额度使用情况。"; return; }
+      armQuotaEl.textContent = "ARM 免费额度：已用 OCPU " + data.arm_ocpus_used + " / " + data.arm_ocpu_limit +
+        "，已用内存 " + data.arm_mem_used + " / " + data.arm_mem_limit + " GB；本次申请 " +
+        state.armOcpus + " OCPU / " + state.armMem + " GB。";
+    }
+
+    function syncType() {
+      state.instanceType = typeSel && typeSel.value === "arm" ? "arm" : "amd";
+      state.armOcpus = parseInt(ocpusInput && ocpusInput.value, 10) || 1;
+      state.armMem = parseInt(memInput && memInput.value, 10) || 6;
+      const arm = state.instanceType === "arm";
+      if (armTip) armTip.classList.toggle("hidden", !arm);
+      if (armConfig) armConfig.classList.toggle("hidden", !arm);
+      updateArmQuota(state.storage);
+    }
+
+    if (typeSel) {
+      typeSel.addEventListener("change", function () {
+        syncType();
+        const p2 = document.querySelector('.step-panel[data-panel="2"]');
+        if (p2 && !p2.classList.contains("hidden")) { loadImages(); }
+      });
+    }
+    if (ocpusInput) ocpusInput.addEventListener("input", syncType);
+    if (memInput) memInput.addEventListener("input", syncType);
+
+    function validArmSpecs() {
+      if (state.instanceType !== "arm") return null;
+      const oc = Number(state.armOcpus);
+      const mem = Number(state.armMem);
+      if (!Number.isInteger(oc) || oc < 1 || oc > 4) return "ARM OCPU 必须为 1–4 的整数";
+      if (!Number.isInteger(mem) || mem < 1 || mem > 24) return "ARM 内存必须为 1–24 的整数";
+      return null;
+    }
 
     async function loadProfiles() {
       const r = await api("/api/profiles");
@@ -269,6 +320,9 @@
       const m = document.getElementById("w-msg-1");
       if (!state.selectedProfile) { setMsg(m, "请选择 Profile", false); return; }
       if (!adSel.value) { setMsg(m, "请选择可用域", false); return; }
+      syncType();
+      const armErr = validArmSpecs();
+      if (armErr) { setMsg(m, armErr, false); return; }
       setMsg(m, "");
       goto(2);
       await loadImages();
@@ -277,7 +331,9 @@
     async function loadImages() {
       const box = document.getElementById("w-images");
       box.innerHTML = "加载中…";
-      const r = await api("/api/profiles/" + state.selectedProfile + "/images?shape=VM.Standard.E2.1.Micro");
+      state.image = null;
+      const shape = shapeForType(state.instanceType);
+      const r = await api("/api/profiles/" + state.selectedProfile + "/images?shape=" + encodeURIComponent(shape));
       if (!r.ok) { box.innerHTML = ""; setMsg(document.getElementById("w-msg-2"), (r.data && r.data.message) || "加载镜像失败", false); return; }
       const images = (r.data && r.data.images) || [];
       state.images = images;
@@ -314,7 +370,12 @@
         "<div><span>剩余免费存储</span><b>" + data.remaining_gb + " GB</b></div>" +
         "<div><span>统计范围</span><b>" + esc(data.scope) + "</b></div>" +
         "<div><span>AMD 实例</span><b>" + data.amd_count + " / " + data.amd_limit + "</b></div>" +
+        "<div><span>ARM 已用</span><b>OCPU " + (data.arm_ocpus_used != null ? data.arm_ocpus_used : 0) +
+          " / " + (data.arm_ocpu_limit != null ? data.arm_ocpu_limit : 4) +
+          "，内存 " + (data.arm_mem_used != null ? data.arm_mem_used : 0) +
+          " / " + (data.arm_mem_limit != null ? data.arm_mem_limit : 24) + " GB</b></div>" +
         (data.cached ? '<div><span>数据来源</span><b>缓存（' + fmtTime(data.cached_at) + "）</b></div>" : "");
+      updateArmQuota(data);
       const warn = document.getElementById("w-tighten");
       if (data.scope === "single_compartment") {
         warn.textContent = (data.scope_warning || "") + " 统计范围不完整，已收紧可分配额度至 50 GB；如需更大启动卷，请在控制台确认总占用后手动调整。";
@@ -347,9 +408,17 @@
       const max = Number(boot.max);
       if (!val || val < min) { setMsg(m, "启动卷不得低于镜像默认值 " + min + " GB", false); return; }
       if (val > max) { setMsg(m, "启动卷不得超过允许上限 " + max + " GB", false); return; }
+      syncType();
+      const armErr = validArmSpecs();
+      if (armErr) { setMsg(m, armErr, false); return; }
       state.boot = val;
       setMsg(m, "");
+      const typeLabel = state.instanceType === "arm"
+        ? "ARM · VM.Standard.A1.Flex" : "AMD · VM.Standard.E2.1.Micro";
       document.getElementById("w-summary").innerHTML =
+        "<div><span>实例类型</span><b>" + esc(typeLabel) + "</b></div>" +
+        (state.instanceType === "arm"
+          ? "<div><span>ARM 规格</span><b>" + state.armOcpus + " OCPU / " + state.armMem + " GB</b></div>" : "") +
         "<div><span>Profile</span><b>" + esc(profileSel.options[profileSel.selectedIndex].text) + "</b></div>" +
         "<div><span>可用域</span><b>" + esc(adSel.value) + "</b></div>" +
         "<div><span>镜像</span><b>" + esc(state.image.display_name) + "</b></div>" +
@@ -360,12 +429,23 @@
     document.getElementById("w-prev-4").addEventListener("click", function () { goto(3); });
     document.getElementById("w-submit").addEventListener("click", async function () {
       const m = document.getElementById("w-msg-4");
-      if (state.storage && state.storage.amd_count >= state.storage.amd_limit) {
+      syncType();
+      if (state.instanceType === "amd" && state.storage &&
+          state.storage.amd_count >= state.storage.amd_limit) {
         setMsg(m, "AMD 免费实例配额已满（" + state.storage.amd_limit + "/" + state.storage.amd_limit + "）", false); return;
+      }
+      if (state.instanceType === "arm" && state.storage) {
+        const usedO = Number(state.storage.arm_ocpus_used || 0);
+        const usedM = Number(state.storage.arm_mem_used || 0);
+        if (usedO + state.armOcpus > (state.storage.arm_ocpu_limit || 4) ||
+            usedM + state.armMem > (state.storage.arm_mem_limit || 24)) {
+          setMsg(m, "ARM 免费额度不足：已用 OCPU " + usedO + "/" + (state.storage.arm_ocpu_limit || 4) +
+            "、内存 " + usedM + "/" + (state.storage.arm_mem_limit || 24) + " GB", false); return;
+        }
       }
       const payload = {
         profile_id: state.selectedProfile,
-        display_name: document.getElementById("w-name").value || "amd-free-1",
+        display_name: document.getElementById("w-name").value || "free-instance-1",
         availability_domain: adSel.value,
         image_id: state.image.id,
         boot_volume_gb: state.boot,
@@ -373,13 +453,19 @@
         retry_interval_secs: Number(document.getElementById("w-retry").value || 60),
         notify_on_success: document.getElementById("w-notify").checked,
         assign_public_ip: document.getElementById("w-publicip").checked,
+        instance_type: state.instanceType,
       };
+      if (state.instanceType === "arm") {
+        payload.ocpus = state.armOcpus;
+        payload.memory_gb = state.armMem;
+      }
       if (!payload.subnet_id) { setMsg(m, "请填写 Subnet OCID", false); return; }
       const r = await api("/api/tasks", { method: "POST", body: JSON.stringify(payload) });
       if (r.ok) { window.location.href = "/tasks/" + r.data.task.id; }
       else { setMsg(m, (r.data && r.data.message) || "提交失败", false); }
     });
 
+    syncType();
     loadProfiles();
   }
 

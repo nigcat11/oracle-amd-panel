@@ -67,6 +67,10 @@ CREATE TABLE IF NOT EXISTS tasks (
   subnet_id TEXT NOT NULL,
   retry_interval_secs INTEGER NOT NULL DEFAULT 60,
   notify_on_success INTEGER NOT NULL DEFAULT 1,
+  instance_type TEXT NOT NULL DEFAULT 'amd',
+  shape TEXT NOT NULL DEFAULT 'VM.Standard.E2.1.Micro',
+  ocpus REAL,
+  memory_gb REAL,
   state TEXT NOT NULL,
   instance_ocid TEXT,
   last_error TEXT,
@@ -124,6 +128,22 @@ CREATE INDEX IF NOT EXISTS idx_events_status ON notification_events(status);
 """
 
 
+# 旧库平滑升级：tasks 表缺失列及对应 DDL（幂等）
+TASK_COLUMN_MIGRATIONS = {
+    "instance_type": "TEXT NOT NULL DEFAULT 'amd'",
+    "shape": "TEXT NOT NULL DEFAULT 'VM.Standard.E2.1.Micro'",
+    "ocpus": "REAL",
+    "memory_gb": "REAL",
+}
+
+
+def _migrate_tasks(conn) -> None:
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+    for column, ddl in TASK_COLUMN_MIGRATIONS.items():
+        if column not in existing:
+            conn.execute("ALTER TABLE tasks ADD COLUMN {} {}".format(column, ddl))
+
+
 class Database:
     def __init__(self, path: str):
         self.path = path
@@ -143,6 +163,7 @@ class Database:
         conn = self.connect()
         try:
             conn.executescript(SCHEMA)
+            _migrate_tasks(conn)
             conn.commit()
         finally:
             conn.close()

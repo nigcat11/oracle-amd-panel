@@ -20,6 +20,14 @@ VOLUME_HINT_BASE = (
 VOLUME_HINT_PARTIAL = "创建请求可能已部分成功，请到控制台核实实例与启动卷状态。"
 
 
+def _row_get(row, key, default=None):
+    try:
+        value = row[key]
+    except (KeyError, IndexError):
+        return default
+    return default if value is None else value
+
+
 def _volume_hint(task) -> str:
     if task["state"] == "created":
         return VOLUME_HINT_BASE
@@ -41,6 +49,10 @@ def _serialize(task, attempts=None) -> dict:
         "subnet_id": task["subnet_id"],
         "retry_interval_secs": task["retry_interval_secs"],
         "notify_on_success": bool(task["notify_on_success"]),
+        "instance_type": _row_get(task, "instance_type", "amd"),
+        "shape": _row_get(task, "shape", "VM.Standard.E2.1.Micro"),
+        "ocpus": _row_get(task, "ocpus", None),
+        "memory_gb": _row_get(task, "memory_gb", None),
         "state": task["state"],
         "instance_ocid": task["instance_ocid"],
         "last_error": task["last_error"],
@@ -102,12 +114,15 @@ async def create_task(request: Request, sess: dict = Depends(require_api_auth)):
     with db.session() as conn:
         cur = conn.execute(
             "INSERT INTO tasks(profile_id, display_name, availability_domain, image_id, boot_volume_gb,"
-            "subnet_id, retry_interval_secs, notify_on_success, state, consecutive_capacity,"
-            "consecutive_429, consecutive_transient, next_attempt_at, volume_hint_shown, created_at, updated_at)"
-            " VALUES(?,?,?,?,?,?,?,?,'pending',0,0,0,?,0,?,?)",
+            "subnet_id, retry_interval_secs, notify_on_success, instance_type, shape, ocpus, memory_gb,"
+            "state, consecutive_capacity, consecutive_429, consecutive_transient, next_attempt_at,"
+            "volume_hint_shown, created_at, updated_at)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'pending',0,0,0,?,0,?,?)",
             (validated["profile_id"], validated["display_name"], validated["availability_domain"],
              validated["image_id"], validated["boot_volume_gb"], validated["subnet_id"],
-             validated["retry_interval_secs"], validated["notify_on_success"], now, now, now),
+             validated["retry_interval_secs"], validated["notify_on_success"],
+             validated["instance_type"], validated["shape"],
+             validated["ocpus"], validated["memory_gb"], now, now, now),
         )
         task_id = cur.lastrowid
     task = db.one("SELECT * FROM tasks WHERE id=?", (task_id,))

@@ -3,9 +3,32 @@ import oci
 
 from . import oci_client
 
-FREE_STORAGE_LIMIT_GB = 200
+FREE_STORAGE_LIMIT_GB = oci_client.FREE_STORAGE_LIMIT_GB
 SINGLE_COMPARTMENT_CAP_GB = 50
-AMD_LIMIT = 2
+AMD_LIMIT = oci_client.AMD_COUNT_LIMIT
+ARM_OCPU_LIMIT = oci_client.ARM_OCPU_LIMIT
+ARM_MEM_LIMIT = oci_client.ARM_MEM_LIMIT
+
+
+def _fmt_num(value):
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    return str(int(value)) if value == int(value) else str(value)
+
+
+def _parse_int_field(payload, key, lo, hi, err_code, label):
+    raw = payload.get(key)
+    if raw is None or raw == "":
+        raise QuotaError(err_code, "{} 必填且为 {}-{} 的整数".format(label, lo, hi))
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        raise QuotaError(err_code, "{} 必须为 {}-{} 的整数".format(label, lo, hi))
+    if val != int(val) or int(val) < lo or int(val) > hi:
+        raise QuotaError(err_code, "{} 必须为 {}-{} 的整数".format(label, lo, hi))
+    return int(val)
 
 
 class QuotaError(Exception):
@@ -52,6 +75,8 @@ def fetch_free_storage(profile_id, client, refresh: bool = False):
     out = dict(data)
     out["limit_gb"] = FREE_STORAGE_LIMIT_GB
     out["amd_limit"] = AMD_LIMIT
+    out.setdefault("arm_ocpu_limit", ARM_OCPU_LIMIT)
+    out.setdefault("arm_mem_limit", ARM_MEM_LIMIT)
     out["cached"] = bool(cached)
     out["cached_at"] = _epoch_to_iso(cached_at)
     return out, cached, cached_at
@@ -68,13 +93,28 @@ def _cached(profile_id, call_name, params, fn):
 
 
 def validate_task_creation(profile_row, payload: dict, client) -> dict:
-    """严格按任务书第 9 章顺序校验；失败抛 QuotaError。返回校验后的字段。"""
+    """严格顺序校验；失败抛 QuotaError。返回校验后的字段（含 instance_type/shape/ocpus/memory_gb）。"""
     if profile_row is None:
         raise QuotaError("profile_not_found", "Profile 不存在")
     if profile_row["validation_status"] != "validated":
         raise QuotaError("profile_not_validated", "Profile 尚未通过 home region 校验，请先在凭据管理页重新校验")
 
     pid = profile_row["id"]
+
+    # 1. 实例类型与规格
+    instance_type = (payload.get("instance_type") or "amd").strip().lower()
+    if instance_type not in ("amd", "arm"):
+        raise QuotaError("invalid_instance_type", "instance_type 只能是 amd 或 arm")
+    if instance_type == "arm":
+        shape = oci_client.SHAPE_ARM
+        ocpus = _parse_int_field(payload, "ocpus", oci_client.ARM_OCPU_MIN, oci_client.ARM_OCPU_MAX,
+                                 "invalid_arm_ocpus", "ARM OCPU")
+        memory_gb = _parse_int_field(payload, "memory_gb", oci_client.ARM_MEM_MIN, oci_client.ARM_MEM_MAX,
+                                     "invalid_arm_memory", "ARM 内存(GB)")
+    else:
+        shape = oci_client.SHAPE_AMD
+        ocpus = None
+        memory_gb = None
 
     # 2. 可用域
     ads = _cached(pid, "availability_domains", {}, client.list_availability_domains)
@@ -83,8 +123,8 @@ def validate_task_creation(profile_row, payload: dict, client) -> dict:
         raise QuotaError("invalid_availability_domain",
                          "可用域 {} 不属于该 Profile 的可用域列表".format(ad))
 
-    # 3. 镜像白名单
-    images = _cached(pid, "images", {"shape": oci_client.SHAPE}, client.list_images)
+    # 3. 镜像白名单（按所选 shape 拉取架构兼容镜像）
+    images = _cached(pid, "images", {"shape": shape}, lambda: client.list_images(shape))
     image = next((i for i in images if i["id"] == payload.get("image_id")), None)
     if image is None:
         raise QuotaError("invalid_image", "所选镜像不在免费合格镜像列表中")
@@ -118,14 +158,36 @@ def validate_task_creation(profile_row, payload: dict, client) -> dict:
             extra={"remaining_gb": remaining, "max_allowed_gb": max_allowed},
         )
 
-    # 6. AMD 配额
-    if int(free_storage.get("amd_count", 0)) >= AMD_LIMIT:
-        raise QuotaError("amd_quota_full", "AMD 免费实例配额已满（{}/{}）".format(AMD_LIMIT, AMD_LIMIT),
-                         extra={"amd_count": free_storage.get("amd_count"), "amd_limit": AMD_LIMIT})
+    # 6. 配额（AMD 台数 / ARM 租户级 OCPU 与内存合计）
+    if instance_type == "amd":
+        if int(free_storage.get("amd_count", 0)) >= AMD_LIMIT:
+            raise QuotaError("amd_quota_full", "AMD 免费实例配额已满（{}/{}）".format(AMD_LIMIT, AMD_LIMIT),
+                             extra={"amd_count": free_storage.get("amd_count"), "amd_limit": AMD_LIMIT})
+    else:
+        used_ocpus = float(free_storage.get("arm_ocpus_used", 0) or 0)
+        used_mem = float(free_storage.get("arm_mem_used", 0) or 0)
+        if used_ocpus + ocpus > ARM_OCPU_LIMIT or used_mem + memory_gb > ARM_MEM_LIMIT:
+            raise QuotaError(
+                "arm_quota_full",
+                "ARM 免费额度不足：已用 OCPU {}/{}、内存 {}/{} GB；本次申请 {} OCPU / {} GB".format(
+                    _fmt_num(used_ocpus), ARM_OCPU_LIMIT, _fmt_num(used_mem), ARM_MEM_LIMIT, ocpus, memory_gb),
+                extra={
+                    "arm_ocpus_used": oci_client._num(used_ocpus),
+                    "arm_mem_used": oci_client._num(used_mem),
+                    "arm_ocpu_limit": ARM_OCPU_LIMIT,
+                    "arm_mem_limit": ARM_MEM_LIMIT,
+                    "requested_ocpus": ocpus,
+                    "requested_memory_gb": memory_gb,
+                },
+            )
 
     return {
         "profile_id": pid,
-        "display_name": (payload.get("display_name") or "").strip() or "amd-free",
+        "instance_type": instance_type,
+        "shape": shape,
+        "ocpus": ocpus,
+        "memory_gb": memory_gb,
+        "display_name": (payload.get("display_name") or "").strip() or "free-instance",
         "availability_domain": ad,
         "image_id": image["id"],
         "boot_volume_gb": boot_gb,

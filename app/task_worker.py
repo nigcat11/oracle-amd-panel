@@ -71,6 +71,14 @@ def _mark_failed(db, task_id, code, message, when_iso):
     _insert_attempt(db, task_id, "hard_error", code, message, when_iso)
 
 
+def _task_val(task, key, default=None):
+    try:
+        value = task[key]
+    except (KeyError, IndexError):
+        return default
+    return default if value is None else value
+
+
 def _enqueue(notifier, task_id, event_type, payload):
     if notifier is None:
         return
@@ -112,6 +120,9 @@ def run_due_tasks(db, crypto, notifier=None, now=None) -> int:
                 boot_volume_gb=task["boot_volume_gb"],
                 subnet_id=task["subnet_id"],
                 display_name=task["display_name"],
+                shape=_task_val(task, "shape", oci_client.SHAPE_AMD),
+                ocpus=_task_val(task, "ocpus"),
+                memory_gb=_task_val(task, "memory_gb"),
             )
             instance_ocid = resp.get("id") if isinstance(resp, dict) else getattr(resp, "id", None)
             if not instance_ocid:

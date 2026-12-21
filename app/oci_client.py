@@ -11,10 +11,41 @@ from contextlib import contextmanager
 
 import oci
 
-SHAPE = "VM.Standard.E2.1.Micro"
+SHAPE_AMD = "VM.Standard.E2.1.Micro"
+SHAPE_ARM = "VM.Standard.A1.Flex"
+# 兼容旧引用：SHAPE 默认指向 AMD
+SHAPE = SHAPE_AMD
 FREE_STORAGE_LIMIT_GB = 200
-AMD_LIMIT = 2
+
+# AMD：固定 1 OCPU / 1 GB，每租户最多 2 台
+AMD_COUNT_LIMIT = 2
+AMD_LIMIT = AMD_COUNT_LIMIT  # 兼容旧引用
+
+# ARM（Ampere A1.Flex）：弹性，租户级合计上限 4 OCPU / 24 GB
+ARM_OCPU_LIMIT = 4
+ARM_MEM_LIMIT = 24
+ARM_OCPU_MIN = 1
+ARM_OCPU_MAX = 4
+ARM_MEM_MIN = 1
+ARM_MEM_MAX = 24
+
+SHAPE_META = {
+    SHAPE_AMD: {"instance_type": "amd", "label": "AMD Micro", "ocpus": 1, "memory_gb": 1},
+    SHAPE_ARM: {"instance_type": "arm", "label": "Ampere A1.Flex",
+                "ocpus_min": ARM_OCPU_MIN, "ocpus_max": ARM_OCPU_MAX,
+                "memory_min": ARM_MEM_MIN, "memory_max": ARM_MEM_MAX},
+}
+
 OS_WHITELIST = ("oracle linux", "ubuntu", "centos")
+
+
+def _num(value):
+    """把整数值的浮点数转成 int，方便展示与比较。"""
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return value
+    return int(value) if value == int(value) else value
 
 # 只读调用缓存 TTL 与速率上限：call_name -> (ttl_seconds, per_minute_limit)
 READ_POLICY = {
@@ -191,40 +222,71 @@ class RealOciClient:
                                "可能不完整。请到 OCI 控制台确认总存储占用后再提交。")
                 else:
                     raise
-            amd_count = self._count_amd(cc, tenancy)
+            stats = self._instance_stats(cc, tenancy)
             return {
                 "used_gb": int(used),
                 "remaining_gb": max(0, FREE_STORAGE_LIMIT_GB - int(used)),
                 "limit_gb": FREE_STORAGE_LIMIT_GB,
                 "scope": scope,
                 "scope_warning": warning,
-                "amd_count": amd_count,
-                "amd_limit": AMD_LIMIT,
+                "amd_count": stats["amd_count"],
+                "amd_limit": AMD_COUNT_LIMIT,
+                "arm_ocpus_used": stats["arm_ocpus_used"],
+                "arm_mem_used": stats["arm_mem_used"],
+                "arm_instance_count": stats["arm_instance_count"],
+                "arm_ocpu_limit": ARM_OCPU_LIMIT,
+                "arm_mem_limit": ARM_MEM_LIMIT,
             }
 
-    def _count_amd(self, compute_client, compartment_id):
+    def _instance_stats(self, compute_client, compartment_id):
         resp = oci.pagination.list_call_get_all_results(
             compute_client.list_instances, compartment_id
         )
-        return len([
-            i for i in resp.data
-            if getattr(i, "shape", None) == SHAPE
-            and getattr(i, "lifecycle_state", None) not in ("TERMINATED", "TERMINATING")
-        ])
+        amd_count = 0
+        arm_ocpus = 0.0
+        arm_mem = 0.0
+        arm_count = 0
+        for inst in resp.data:
+            if getattr(inst, "lifecycle_state", None) in ("TERMINATED", "TERMINATING"):
+                continue
+            shape = getattr(inst, "shape", None)
+            if shape == SHAPE_AMD:
+                amd_count += 1
+            elif shape == SHAPE_ARM:
+                sc = getattr(inst, "shape_config", None)
+                if sc is not None:
+                    arm_ocpus += float(getattr(sc, "ocpus", 0) or 0)
+                    arm_mem += float(getattr(sc, "memory_in_gbs", 0) or 0)
+                arm_count += 1
+        return {
+            "amd_count": amd_count,
+            "arm_ocpus_used": _num(arm_ocpus),
+            "arm_mem_used": _num(arm_mem),
+            "arm_instance_count": arm_count,
+        }
 
     def launch_instance(self, compartment_id, availability_domain, image_id,
-                        boot_volume_gb, subnet_id, display_name, assign_public_ip=True):
+                        boot_volume_gb, subnet_id, display_name, assign_public_ip=True,
+                        shape=SHAPE_AMD, ocpus=None, memory_gb=None):
         from oci.core.models import (
             LaunchInstanceDetails,
             InstanceSourceViaImageDetails,
             CreateVnicDetails,
+            LaunchInstanceShapeConfigDetails,
         )
         with self._config() as cfg:
             cc = oci.core.ComputeClient(cfg)
+            shape_config = None
+            if shape == SHAPE_ARM:
+                shape_config = LaunchInstanceShapeConfigDetails(
+                    ocpus=float(ocpus or 1),
+                    memory_in_gbs=float(memory_gb or 1),
+                )
             details = LaunchInstanceDetails(
                 compartment_id=compartment_id,
                 availability_domain=availability_domain,
-                shape=SHAPE,
+                shape=shape,
+                shape_config=shape_config,
                 display_name=display_name,
                 subnet_id=subnet_id,
                 source_details=InstanceSourceViaImageDetails(
@@ -276,7 +338,9 @@ class FakeOciClient:
     def __init__(self, home_region="us-ashburn-1", region="us-ashburn-1",
                  availability_domains=None, images=None, used_gb=0,
                  scope="multi_compartment", amd_count=0, launch_effects=None,
-                 storage_error=None, success_ocid="ocid1.instance.oc1..fakeFIXTURE0001"):
+                 storage_error=None, success_ocid="ocid1.instance.oc1..fakeFIXTURE0001",
+                 arm_images=None, arm_instances=None,
+                 arm_ocpus_used=None, arm_mem_used=None, arm_instance_count=None):
         self.home_region = home_region
         self.region = region
         self.availability_domains = availability_domains or ["AD-1", "AD-2", "AD-3"]
@@ -288,6 +352,8 @@ class FakeOciClient:
              "operating_system": "Ubuntu", "operating_system_version": "22.04",
              "default_boot_gb": 50, "filter_reason": "OS 白名单"},
         ]
+        # ARM 架构兼容镜像；未提供时复用默认镜像（仅用于测试）
+        self.arm_images = arm_images if arm_images is not None else self.images
         self.used_gb = used_gb
         self.scope = scope
         self.scope_warning = None
@@ -295,11 +361,26 @@ class FakeOciClient:
             self.scope_warning = ("当前凭据无权跨 compartment 查询，统计仅覆盖配置的 compartment，"
                                   "可能不完整。请到 OCI 控制台确认总存储占用后再提交。")
         self.amd_count = amd_count
+        # ARM 运行态实例（用于统计测试）：[{"ocpus":2,"memory_gb":12,"lifecycle_state":"RUNNING"}, ...]
+        self.arm_instances = list(arm_instances or [])
+        if arm_ocpus_used is not None:
+            self.arm_ocpus_used = arm_ocpus_used
+        else:
+            self.arm_ocpus_used = sum(float(i.get("ocpus", 0) or 0) for i in self.arm_instances)
+        if arm_mem_used is not None:
+            self.arm_mem_used = arm_mem_used
+        else:
+            self.arm_mem_used = sum(float(i.get("memory_gb", 0) or 0) for i in self.arm_instances)
+        if arm_instance_count is not None:
+            self.arm_instance_count = arm_instance_count
+        else:
+            self.arm_instance_count = len(self.arm_instances)
         self.launch_effects = collections.deque(launch_effects) if launch_effects else collections.deque(["success"])
         self.storage_error = storage_error
         self.success_ocid = success_ocid
         self.calls = collections.Counter()
         self.last_launch = None
+        self.last_images_shape = None
 
     def get_home_region(self):
         self.calls["get_home_region"] += 1
@@ -311,7 +392,9 @@ class FakeOciClient:
 
     def list_images(self, shape=SHAPE):
         self.calls["images"] += 1
-        return [dict(i) for i in self.images]
+        self.last_images_shape = shape
+        source = self.arm_images if shape == SHAPE_ARM else self.images
+        return [dict(i) for i in source]
 
     def fetch_free_storage(self):
         self.calls["free_storage"] += 1
@@ -324,12 +407,23 @@ class FakeOciClient:
             "scope": self.scope,
             "scope_warning": self.scope_warning,
             "amd_count": int(self.amd_count),
-            "amd_limit": AMD_LIMIT,
+            "amd_limit": AMD_COUNT_LIMIT,
+            "arm_ocpus_used": _num(self.arm_ocpus_used),
+            "arm_mem_used": _num(self.arm_mem_used),
+            "arm_instance_count": int(self.arm_instance_count),
+            "arm_ocpu_limit": ARM_OCPU_LIMIT,
+            "arm_mem_limit": ARM_MEM_LIMIT,
         }
 
     def launch_instance(self, **kwargs):
         self.calls["launch_instance"] += 1
-        self.last_launch = kwargs
+        self.last_launch = dict(kwargs)
+        if kwargs.get("shape") == SHAPE_ARM:
+            # 模拟真实客户端的 shape_config（便于断言 ocpus/memory 透传）
+            self.last_launch["shape_config"] = {
+                "ocpus": kwargs.get("ocpus"),
+                "memory_in_gbs": kwargs.get("memory_gb"),
+            }
         effect = self.launch_effects.popleft() if self.launch_effects else "success"
         if isinstance(effect, BaseException):
             raise effect
