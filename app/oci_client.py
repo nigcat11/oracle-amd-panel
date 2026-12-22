@@ -225,14 +225,16 @@ class RealOciClient:
             )
             return _filter_images(resp.data)
 
-    def _sum_storage(self, compute_client, compartment_id):
+    def _sum_storage(self, blockstorage_client, compartment_id):
+        # 注意：list_boot_volumes / list_volumes 属于 oci.core.BlockstorageClient，
+        # ComputeClient 并无这两个方法。
         used = 0
         boots = oci.pagination.list_call_get_all_results(
-            compute_client.list_boot_volumes, compartment_id
+            blockstorage_client.list_boot_volumes, compartment_id
         )
         used += sum(int(getattr(v, "size_in_gbs", 0) or 0) for v in boots.data)
         vols = oci.pagination.list_call_get_all_results(
-            compute_client.list_volumes, compartment_id
+            blockstorage_client.list_volumes, compartment_id
         )
         used += sum(int(getattr(v, "size_in_gbs", 0) or 0) for v in vols.data)
         return used
@@ -241,6 +243,7 @@ class RealOciClient:
         with self._config() as cfg:
             ic = oci.identity.IdentityClient(cfg)
             cc = oci.core.ComputeClient(cfg)
+            bc = oci.core.BlockstorageClient(cfg)
             tenancy = self.profile["tenancy_ocid"]
             scope = "multi_compartment"
             warning = None
@@ -252,10 +255,10 @@ class RealOciClient:
                     access_level="ACCESSIBLE",
                 )
                 comp_ids = [tenancy] + [c.id for c in comps.data]
-                used = sum(self._sum_storage(cc, cid) for cid in comp_ids)
+                used = sum(self._sum_storage(bc, cid) for cid in comp_ids)
             except oci.exceptions.ServiceError as exc:
                 if exc.status in (401, 403, 404):
-                    used = self._sum_storage(cc, tenancy)
+                    used = self._sum_storage(bc, tenancy)
                     scope = "single_compartment"
                     warning = ("当前凭据无权跨 compartment 查询，统计仅覆盖配置的 compartment，"
                                "可能不完整。请到 OCI 控制台确认总存储占用后再提交。")

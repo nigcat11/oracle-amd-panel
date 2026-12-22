@@ -223,6 +223,7 @@ OCI 的 “API Token” 实际是 **API 签名密钥**（User OCID + Fingerprint
   `oci==2.167.3`、`cryptography==43.0.1`；测试额外使用 `httpx==0.27.2`（FastAPI `TestClient` 依赖）。实际安装版本与任务书要求一致。
 - OCI SDK 差异：`oci.exceptions.ServiceError` 构造签名为 `(status, code, headers, message)`，封装层已按实际签名构造 fixtur 错误。
 - OCI SDK 差异（home region）：任务书 §6.1 示例中的 `oci.identity.RegionClient` 为笔误，实际 SDK 应使用 `oci.identity.IdentityClient(...).list_region_subscriptions(tenancy_ocid)`，已修正（`app/oci_client.py` `RealOciClient.get_home_region`）。
+- OCI SDK 差异（存储统计）：免费存储统计需用 `oci.core.BlockstorageClient` 的 `list_boot_volumes` / `list_volumes`；`oci.core.ComputeClient` 并无这两个方法（任务书 §6.4 示例已同步修正）。
 - Compartment：任务书 `oci_profiles` 表未包含 compartment 字段，本实现统一以 **租户根 compartment（tenancy_ocid）** 作为查询 / 创建 compartment；
   跨 compartment 统计失败时降级为单 compartment 并收紧额度。
 - 只读缓存：`list_region_subscriptions`（home region）、`list_availability_domains`、`list_images`、`free-storage`（boot+volumes+instances）
