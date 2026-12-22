@@ -46,6 +46,7 @@ def _serialize(task, attempts=None) -> dict:
         "availability_domain": task["availability_domain"],
         "image_id": task["image_id"],
         "boot_volume_gb": task["boot_volume_gb"],
+        "vpus_per_gb": _row_get(task, "vpus_per_gb", 10),
         "subnet_id": task["subnet_id"],
         "retry_interval_secs": task["retry_interval_secs"],
         "notify_on_success": bool(task["notify_on_success"]),
@@ -115,14 +116,14 @@ async def create_task(request: Request, sess: dict = Depends(require_api_auth)):
         cur = conn.execute(
             "INSERT INTO tasks(profile_id, display_name, availability_domain, image_id, boot_volume_gb,"
             "subnet_id, retry_interval_secs, notify_on_success, instance_type, shape, ocpus, memory_gb,"
-            "state, consecutive_capacity, consecutive_429, consecutive_transient, next_attempt_at,"
-            "volume_hint_shown, created_at, updated_at)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'pending',0,0,0,?,0,?,?)",
+            "vpus_per_gb, state, consecutive_capacity, consecutive_429, consecutive_transient,"
+            "next_attempt_at, volume_hint_shown, created_at, updated_at)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'pending',0,0,0,?,0,?,?)",
             (validated["profile_id"], validated["display_name"], validated["availability_domain"],
              validated["image_id"], validated["boot_volume_gb"], validated["subnet_id"],
              validated["retry_interval_secs"], validated["notify_on_success"],
              validated["instance_type"], validated["shape"],
-             validated["ocpus"], validated["memory_gb"], now, now, now),
+             validated["ocpus"], validated["memory_gb"], validated["vpus_per_gb"], now, now, now),
         )
         task_id = cur.lastrowid
     task = db.one("SELECT * FROM tasks WHERE id=?", (task_id,))

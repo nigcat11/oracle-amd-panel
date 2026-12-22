@@ -122,6 +122,7 @@ def insert_task(db, profile_id, state="pending", **overrides):
         "subnet_id": "ocid1.subnet.oc1..fixture",
         "retry_interval_secs": 60,
         "notify_on_success": 1,
+        "vpus_per_gb": 10,
         "state": state,
         "instance_ocid": None,
         "last_error": None,

@@ -140,6 +140,19 @@ def validate_task_creation(profile_row, payload: dict, client) -> dict:
             "启动卷大小 {} GB 低于镜像默认值 {} GB".format(boot_gb, image["default_boot_gb"]),
         )
 
+    # 4.1 启动卷 VPU 性能档（默认 10；允许 10、20 或 30–120 的整数）
+    raw_vpus = payload.get("vpus_per_gb", oci_client.VPUS_DEFAULT)
+    if raw_vpus is None or raw_vpus == "":
+        vpus_per_gb = oci_client.VPUS_DEFAULT
+    else:
+        try:
+            vpus_num = float(raw_vpus)
+        except (TypeError, ValueError):
+            raise QuotaError("invalid_vpus", "VPU 性能档非法：仅支持 10、20 或 30–120")
+        if vpus_num != int(vpus_num) or int(vpus_num) not in oci_client.VPUS_ALLOWED:
+            raise QuotaError("invalid_vpus", "VPU 性能档非法：仅支持 10、20 或 30–120")
+        vpus_per_gb = int(vpus_num)
+
     # 5. 不超过剩余免费额度（含 single_compartment 收紧到 50GB）
     free_storage, _cached_flag, _ts = fetch_free_storage(pid, client, refresh=True)
     remaining = int(free_storage["remaining_gb"])
@@ -191,6 +204,7 @@ def validate_task_creation(profile_row, payload: dict, client) -> dict:
         "availability_domain": ad,
         "image_id": image["id"],
         "boot_volume_gb": boot_gb,
+        "vpus_per_gb": vpus_per_gb,
         "subnet_id": (payload.get("subnet_id") or "").strip(),
         "retry_interval_secs": int(payload.get("retry_interval_secs") or 60),
         "notify_on_success": 1 if payload.get("notify_on_success", True) else 0,

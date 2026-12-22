@@ -82,7 +82,7 @@ sudo journalctl -u oracle-amd-panel -f
 1. **选择实例类型与 Profile / AD**：实例类型支持 **AMD**（`VM.Standard.E2.1.Micro`，固定 1 OCPU / 1 GB，最多 2 台）与 **ARM**（`VM.Standard.A1.Flex`，弹性 1–4 OCPU、1–24 GB，租户合计 4 OCPU / 24 GB）。选择 ARM 时会显示醒目提示：“只有升级号（已升级账号）才有 4 OCPU / 24 GB 的免费 Ampere A1 额度；免费试用号通常无法创建满配 ARM 实例。”并展示 ARM 已用额度；仅展示已通过 home region 校验的 Profile。
 2. **选择镜像**：按所选实例类型对应的 shape（ARM 使用 `VM.Standard.A1.Flex`）拉取架构兼容的免费合格镜像（Oracle Linux / Ubuntu / CentOS，`AVAILABLE` 状态，优先 Always Free 标记），并显示默认启动卷 GB。
 3. **启动卷**：显示剩余免费存储、统计范围（`scope`）与警告。启动卷不得低于镜像默认值、不超过允许上限；
-   `scope == "single_compartment"`（权限不足无法跨 compartment 统计）时上限收紧为 50 GB。存储 200 GB 额度对 AMD/ARM 一致。
+   `scope == "single_compartment"`（权限不足无法跨 compartment 统计）时上限收紧为 50 GB。存储 200 GB 额度对 AMD/ARM 一致。启动卷还可选 VPU 性能档（默认 10 Balanced；选择更高档可能计费，详见“启动卷 VPU（性能档）”一节）。
 4. **确认**：实例名、Subnet OCID、重试间隔、成功后邮件、临时公网 IP。公网 IP 文案固定为
    “使用临时公网 IP（ephemeral），随实例终止自动释放；不会申请保留公网 IP（reserved，未绑定也计费）。”
 
@@ -202,6 +202,19 @@ Oracle Always Free 实例若 **7 天 CPU 利用率低于 20% 可能被回收**�
 OCI 的 “API Token” 实际是 **API 签名密钥**（User OCID + Fingerprint + PEM），不是 Console Session Token；
 请避免误粘贴不能在 Compute 创建中使用的令牌。
 
+## 15. 启动卷 VPU（性能档）
+
+启动卷性能以 **VPU（Volume Performance Units，VPUs/GB）** 衡量，本工具在创建向导“步骤 3：设置启动卷”中允许选择：
+
+- **10（Balanced）**：默认值，**通常为免费基线**；向导默认 10。
+- **20（Higher Performance）**：更高性能档。
+- **30–120（整数，Ultra High）**：最高性能档（可选择常用值或自定义 30–120 整数）。
+- **Lower Cost（0）不适用于启动卷**：本工具拒绝 0。
+
+**重要风险提示**：高 VPU **并非官方承诺免费，可能产生额外费用**（即使启动卷容量在 200 GB 免费额度内）。官方文档仅保证 ≤200 GB 容量免费，VPU 在价格表中是独立计费项。请以账单为准（**OCI 账单 / Usage Report**），并务必在 **Billing 设置消费预警（如 $0.01）**。
+
+实现说明：本工具通过 OCI SDK 的 `InstanceSourceViaImageDetails.boot_volume_vpus_per_gb` 传入该值（字段名以实际安装的 `oci` 包为准，本仓库使用 `oci==2.167.3`）。后端对 `vpus_per_gb` 做白名单校验（仅允许 **10、20 或 30–120 的整数**），非法值（如 0、25、121、负数）一律拒绝创建；`tasks` 表新增 `vpus_per_gb INTEGER NOT NULL DEFAULT 10`，旧库启动时自动迁移并回填 10。
+
 ---
 
 ## 实现备注
@@ -214,6 +227,6 @@ OCI 的 “API Token” 实际是 **API 签名密钥**（User OCID + Fingerprint
 - 只读缓存：`list_region_subscriptions`（home region）、`list_availability_domains`、`list_images`、`free-storage`（boot+volumes+instances）
   均带进程内 TTL 缓存与每分钟速率限制；缓存命中响应含 `cached: true` 与 `cached_at`；超限返回 429 且附 `Retry-After`。
 - 公网 IP：仅通过 `assign_public_ip=True` 获取 ephemeral IP，代码中不存在 reserved / 保留公网 IP 创建调用。
-- 实例规格：AMD 使用 `VM.Standard.E2.1.Micro`（不传 shape_config）；ARM 使用 `VM.Standard.A1.Flex` 并通过 `LaunchInstanceShapeConfigDetails(ocpus=..., memory_in_gbs=...)` 传入弹性规格。`tasks` 表新增 `instance_type / shape / ocpus / memory_gb` 列，旧库启动时自动 `ALTER TABLE` 迁移（默认回填为 AMD）。
+- 实例规格：AMD 使用 `VM.Standard.E2.1.Micro`（不传 shape_config）；ARM 使用 `VM.Standard.A1.Flex` 并通过 `LaunchInstanceShapeConfigDetails(ocpus=..., memory_in_gbs=...)` 传入弹性规格。`tasks` 表新增 `instance_type / shape / ocpus / memory_gb / vpus_per_gb` 列，旧库启动时自动 `ALTER TABLE` 迁移（默认回填为 AMD / 10）。
 - 防绕过：所有创建请求在后端实时复核免费额度；请求若携带禁用字段一律 400 拒绝（清单集中维护于 `app/forbidden.py`）。
 - `.env` 仅含系统级配置；OCI 凭据与 SMTP 密码全部由前端录入并加密入库。

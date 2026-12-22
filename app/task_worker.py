@@ -123,6 +123,7 @@ def run_due_tasks(db, crypto, notifier=None, now=None) -> int:
                 shape=_task_val(task, "shape", oci_client.SHAPE_AMD),
                 ocpus=_task_val(task, "ocpus"),
                 memory_gb=_task_val(task, "memory_gb"),
+                vpus_per_gb=_task_val(task, "vpus_per_gb", oci_client.VPUS_DEFAULT),
             )
             instance_ocid = resp.get("id") if isinstance(resp, dict) else getattr(resp, "id", None)
             if not instance_ocid:

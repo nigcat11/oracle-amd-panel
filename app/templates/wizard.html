@@ -44,6 +44,25 @@
   <h2>步骤 3：设置启动卷</h2>
   <div id="w-storage" class="kv"></div>
   <label>启动卷大小（GB） <input type="number" id="w-boot" min="1" step="1"></label>
+  <label>启动卷 VPU 性能档
+    <select id="w-vpus">
+      <option value="10" selected>10 · Balanced（默认，通常为免费基线）</option>
+      <option value="20">20 · Higher Performance</option>
+      <option value="30">30 · Ultra High</option>
+      <option value="40">40 · Ultra High</option>
+      <option value="50">50 · Ultra High</option>
+      <option value="60">60 · Ultra High</option>
+      <option value="70">70 · Ultra High</option>
+      <option value="80">80 · Ultra High</option>
+      <option value="90">90 · Ultra High</option>
+      <option value="100">100 · Ultra High</option>
+      <option value="110">110 · Ultra High</option>
+      <option value="120">120 · Ultra High</option>
+    </select>
+  </label>
+  <label>或自定义 Ultra High VPU（30–120 整数，可留空）<input type="number" id="w-vpus-custom" min="30" max="120" step="1" placeholder="30-120，可选"></label>
+  <p id="w-vpus-hint" class="muted">保持默认 10 即可，通常为免费基线。</p>
+  <div class="warnbox">⚠️ 说明：启动卷默认 Balanced（10 VPUs/GB）。选择 Higher/Ultra High 等更高性能档<b>并非官方承诺免费，可能产生额外费用</b>（即使容量在 200GB 免费额度内）；请以账单为准（OCI 账单 / Usage Report），并务必在 Billing 设置消费预警（如 $0.01）。</div>
   <p id="w-tighten" class="warnbox hidden"></p>
   <div class="actions">
     <button id="w-prev-3">上一步</button>

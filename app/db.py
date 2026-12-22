@@ -71,6 +71,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   shape TEXT NOT NULL DEFAULT 'VM.Standard.E2.1.Micro',
   ocpus REAL,
   memory_gb REAL,
+  vpus_per_gb INTEGER NOT NULL DEFAULT 10,
   state TEXT NOT NULL,
   instance_ocid TEXT,
   last_error TEXT,
@@ -134,6 +135,7 @@ TASK_COLUMN_MIGRATIONS = {
     "shape": "TEXT NOT NULL DEFAULT 'VM.Standard.E2.1.Micro'",
     "ocpus": "REAL",
     "memory_gb": "REAL",
+    "vpus_per_gb": "INTEGER NOT NULL DEFAULT 10",
 }
 
 

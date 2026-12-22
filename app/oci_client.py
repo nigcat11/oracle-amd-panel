@@ -36,6 +36,43 @@ SHAPE_META = {
                 "memory_min": ARM_MEM_MIN, "memory_max": ARM_MEM_MAX},
 }
 
+# 启动卷 VPU（Volume Performance Units, VPUs/GB）
+# 10 = Balanced（默认）；20 = Higher Performance；30–120 整数 = Ultra High。
+# Lower Cost(0) 不适用于启动卷；高 VPU 非官方承诺免费，可能计费。
+VPUS_DEFAULT = 10
+VPUS_BALANCED = 10
+VPUS_HIGHER = 20
+VPUS_ULTRA_MIN = 30
+VPUS_ULTRA_MAX = 120
+# 允许集合：{10, 20} ∪ [30, 120] 的整数
+VPUS_ALLOWED = frozenset((VPUS_BALANCED, VPUS_HIGHER)) | frozenset(range(VPUS_ULTRA_MIN, VPUS_ULTRA_MAX + 1))
+
+
+def is_allowed_vpus(value) -> bool:
+    """判断 vpus_per_gb 是否为允许的整数档位（10、20 或 30–120）。"""
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return False
+    if num != int(num):
+        return False
+    return int(num) in VPUS_ALLOWED
+
+
+def vpus_label(value) -> str:
+    try:
+        v = int(value)
+    except (TypeError, ValueError):
+        return ""
+    if v == VPUS_BALANCED:
+        return "Balanced"
+    if v == VPUS_HIGHER:
+        return "Higher Performance"
+    if VPUS_ULTRA_MIN <= v <= VPUS_ULTRA_MAX:
+        return "Ultra High"
+    return ""
+
+
 OS_WHITELIST = ("oracle linux", "ubuntu", "centos")
 
 
@@ -267,7 +304,7 @@ class RealOciClient:
 
     def launch_instance(self, compartment_id, availability_domain, image_id,
                         boot_volume_gb, subnet_id, display_name, assign_public_ip=True,
-                        shape=SHAPE_AMD, ocpus=None, memory_gb=None):
+                        shape=SHAPE_AMD, ocpus=None, memory_gb=None, vpus_per_gb=VPUS_DEFAULT):
         from oci.core.models import (
             LaunchInstanceDetails,
             InstanceSourceViaImageDetails,
@@ -292,6 +329,8 @@ class RealOciClient:
                 source_details=InstanceSourceViaImageDetails(
                     image_id=image_id,
                     boot_volume_size_in_gbs=boot_volume_gb,
+                    # 启动卷 VPU 性能档；字段名以实际安装的 oci SDK 为准
+                    boot_volume_vpus_per_gb=vpus_per_gb,
                 ),
                 create_vnic_details=CreateVnicDetails(
                     subnet_id=subnet_id,
@@ -424,6 +463,10 @@ class FakeOciClient:
                 "ocpus": kwargs.get("ocpus"),
                 "memory_in_gbs": kwargs.get("memory_gb"),
             }
+        # 记录启动卷 VPU（对应真实 SDK 的 InstanceSourceViaImageDetails.boot_volume_vpus_per_gb）
+        self.last_launch["boot_volume_vpus_per_gb"] = kwargs.get(
+            "vpus_per_gb", kwargs.get("boot_volume_vpus_per_gb", VPUS_DEFAULT)
+        )
         effect = self.launch_effects.popleft() if self.launch_effects else "success"
         if isinstance(effect, BaseException):
             raise effect

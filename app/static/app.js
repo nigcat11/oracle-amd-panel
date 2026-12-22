@@ -225,7 +225,7 @@
     const SHAPE_ARM = "VM.Standard.A1.Flex";
     const state = {
       profiles: [], selectedProfile: null, ads: [], images: [], image: null,
-      storage: null, boot: null, instanceType: "amd", armOcpus: 1, armMem: 6,
+      storage: null, boot: null, instanceType: "amd", armOcpus: 1, armMem: 6, vpus: 10,
     };
 
     function shapeForType(t) { return t === "arm" ? SHAPE_ARM : SHAPE_AMD; }
@@ -248,6 +248,47 @@
     const ocpusInput = document.getElementById("w-ocpus");
     const memInput = document.getElementById("w-mem");
     const armQuotaEl = document.getElementById("w-arm-quota");
+    const vpusSel = document.getElementById("w-vpus");
+    const vpusCustom = document.getElementById("w-vpus-custom");
+    const vpusHint = document.getElementById("w-vpus-hint");
+
+    function vpusLabel(value) {
+      return value === 10 ? "Balanced" : (value === 20 ? "Higher Performance" : "Ultra High");
+    }
+
+    function chosenVpus() {
+      if (vpusCustom && String(vpusCustom.value).trim() !== "") {
+        const custom = Number(vpusCustom.value);
+        if (Number.isInteger(custom) && custom >= 30 && custom <= 120) return custom;
+      }
+      return parseInt(vpusSel && vpusSel.value, 10) || 10;
+    }
+
+    function syncVpus() {
+      state.vpus = chosenVpus();
+      if (vpusHint) {
+        vpusHint.textContent = state.vpus === 10
+          ? "保持默认 10 即可，通常为免费基线。"
+          : "当前选择 " + state.vpus + " VPUs/GB（" + vpusLabel(state.vpus) + "，更高性能档可能计费，请设消费预警）。";
+      }
+    }
+
+    function validVpus() {
+      if (vpusCustom && String(vpusCustom.value).trim() !== "") {
+        const custom = Number(vpusCustom.value);
+        if (!Number.isInteger(custom) || custom < 30 || custom > 120) {
+          return "自定义 VPU 必须为 30–120 的整数（或留空使用下拉档位）";
+        }
+      }
+      const v = chosenVpus();
+      if (!(v === 10 || v === 20 || (v >= 30 && v <= 120))) {
+        return "VPU 性能档非法：仅支持 10、20 或 30–120";
+      }
+      return null;
+    }
+
+    if (vpusSel) vpusSel.addEventListener("change", syncVpus);
+    if (vpusCustom) vpusCustom.addEventListener("input", syncVpus);
 
     function updateArmQuota(data) {
       if (!armQuotaEl) return;
@@ -359,6 +400,7 @@
       if (!state.image) { setMsg(m, "请选择镜像", false); return; }
       setMsg(m, "");
       goto(3);
+      syncVpus();
       await loadStorage(false);
     });
 
@@ -411,6 +453,9 @@
       syncType();
       const armErr = validArmSpecs();
       if (armErr) { setMsg(m, armErr, false); return; }
+      const vpusErr = validVpus();
+      if (vpusErr) { setMsg(m, vpusErr, false); return; }
+      state.vpus = chosenVpus();
       state.boot = val;
       setMsg(m, "");
       const typeLabel = state.instanceType === "arm"
@@ -422,7 +467,8 @@
         "<div><span>Profile</span><b>" + esc(profileSel.options[profileSel.selectedIndex].text) + "</b></div>" +
         "<div><span>可用域</span><b>" + esc(adSel.value) + "</b></div>" +
         "<div><span>镜像</span><b>" + esc(state.image.display_name) + "</b></div>" +
-        "<div><span>启动卷</span><b>" + val + " GB</b></div>";
+        "<div><span>启动卷</span><b>" + val + " GB</b></div>" +
+        "<div><span>启动卷 VPU</span><b>" + state.vpus + "（" + vpusLabel(state.vpus) + "）</b></div>";
       goto(4);
     });
 
@@ -430,6 +476,7 @@
     document.getElementById("w-submit").addEventListener("click", async function () {
       const m = document.getElementById("w-msg-4");
       syncType();
+      syncVpus();
       if (state.instanceType === "amd" && state.storage &&
           state.storage.amd_count >= state.storage.amd_limit) {
         setMsg(m, "AMD 免费实例配额已满（" + state.storage.amd_limit + "/" + state.storage.amd_limit + "）", false); return;
@@ -449,6 +496,7 @@
         availability_domain: adSel.value,
         image_id: state.image.id,
         boot_volume_gb: state.boot,
+        vpus_per_gb: state.vpus,
         subnet_id: document.getElementById("w-subnet").value,
         retry_interval_secs: Number(document.getElementById("w-retry").value || 60),
         notify_on_success: document.getElementById("w-notify").checked,
@@ -466,6 +514,7 @@
     });
 
     syncType();
+    syncVpus();
     loadProfiles();
   }
 
