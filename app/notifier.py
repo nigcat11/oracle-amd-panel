@@ -1,8 +1,18 @@
-"""邮件通知：SMTP 发送、事件幂等、失败重试。"""
+"""邮件通知：SMTP 发送、事件幂等、失败重试。
+
+支持两种认证方式：
+- password：用户名 + 应用专用密码 / 授权码（server.login）；
+- oauth2：OAuth2 refresh_token 换取 access_token，再用 XOAUTH2 认证。
+"""
 import ssl
+import json
+import base64
 import smtplib
 import sqlite3
 import datetime
+import urllib.parse
+import urllib.request
+import urllib.error
 from email.message import EmailMessage
 
 from .db import iso, utcnow
@@ -11,8 +21,61 @@ from .db import iso, utcnow
 class SmtpSendError(Exception):
     def __init__(self, stage: str, message: str):
         super().__init__(message)
-        self.stage = stage  # connect/auth/from/to/send
+        self.stage = stage  # token/connect/auth/from/to/send
         self.message = message
+
+
+def build_xoauth2_string(username: str, access_token: str) -> bytes:
+    """构造 XOAUTH2 认证串（base64 编码的 bytes）。
+
+    明文格式：user=<username>\\x01auth=Bearer <access_token>\\x01\\x01
+    """
+    raw = "user=" + (username or "") + "\x01auth=Bearer " + (access_token or "") + "\x01\x01"
+    return base64.b64encode(raw.encode("utf-8"))
+
+
+def get_oauth_access_token(token_url: str, client_id: str, client_secret: str, refresh_token: str) -> str:
+    """用 refresh_token 换取 OAuth2 access_token（仅标准库 urllib，无额外依赖）。"""
+    if not token_url:
+        raise SmtpSendError("token", "缺少 OAuth2 Token URL")
+    data = urllib.parse.urlencode({
+        "grant_type": "refresh_token",
+        "client_id": client_id or "",
+        "client_secret": client_secret or "",
+        "refresh_token": refresh_token or "",
+    }).encode("utf-8")
+    request = urllib.request.Request(
+        token_url,
+        data=data,
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Accept": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            body = response.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", errors="replace")[:300]
+        except Exception:  # noqa: BLE001
+            pass
+        raise SmtpSendError("token", "获取 OAuth2 access_token 失败（HTTP {}）：{}".format(exc.code, detail or exc))
+    except Exception as exc:  # noqa: BLE001
+        raise SmtpSendError("token", "获取 OAuth2 access_token 失败：{}".format(exc))
+
+    try:
+        payload = json.loads(body)
+    except Exception:  # noqa: BLE001
+        raise SmtpSendError("token", "OAuth2 token 响应不是合法 JSON：{}".format(body[:200]))
+
+    token = payload.get("access_token")
+    if not token:
+        reason = payload.get("error_description") or payload.get("error") or body[:200]
+        raise SmtpSendError("token", "OAuth2 token 响应缺少 access_token：{}".format(reason))
+    return token
 
 
 class SmtpSender:
@@ -31,6 +94,7 @@ class SmtpSender:
         encryption = (config.get("encryption") or "starttls").lower()
         username = config.get("username")
         password = config.get("password")
+        auth_method = (config.get("auth_method") or "password").lower()
         context = ssl.create_default_context()
         if config.get("allow_insecure_tls"):
             context.check_hostname = False
@@ -50,12 +114,33 @@ class SmtpSender:
                     server.ehlo()
                     server.starttls(context=context)
                     server.ehlo()
-                if username:
-                    server.login(username, password)
-            except smtplib.SMTPAuthenticationError as exc:
-                raise SmtpSendError("auth", "SMTP 认证失败：{}".format(exc))
             except Exception as exc:  # noqa: BLE001
                 raise SmtpSendError("connect", "SMTP 握手失败：{}".format(exc))
+
+            try:
+                if auth_method == "oauth2":
+                    access_token = get_oauth_access_token(
+                        config.get("oauth_token_url"),
+                        config.get("oauth_client_id"),
+                        config.get("oauth_client_secret"),
+                        config.get("oauth_refresh_token"),
+                    )
+                    auth_string = build_xoauth2_string(username, access_token)
+                    server.auth("XOAUTH2", lambda challenge=None: auth_string)
+                elif username:
+                    server.login(username, password)
+            except SmtpSendError:
+                raise
+            except smtplib.SMTPAuthenticationError as exc:
+                if auth_method == "oauth2":
+                    raise SmtpSendError("auth", "OAuth2 XOAUTH2 认证失败：{}".format(exc))
+                raise SmtpSendError(
+                    "auth",
+                    "SMTP 认证失败：{}（若为 Gmail/Outlook，基础认证可能已关闭，请改用应用专用密码或 OAuth2）".format(exc),
+                )
+            except Exception as exc:  # noqa: BLE001
+                raise SmtpSendError("auth", "SMTP 认证失败：{}".format(exc))
+
             try:
                 server.send_message(msg)
             except smtplib.SMTPRecipientsRefused as exc:
@@ -117,6 +202,16 @@ def build_message(event_type: str, payload: dict):
     return subject, text, html
 
 
+def _row_get(row, key, default=None):
+    try:
+        if key not in row.keys():
+            return default
+        value = row[key]
+    except Exception:  # noqa: BLE001
+        return default
+    return default if value is None else value
+
+
 class Notifier:
     def __init__(self, db, crypto, sender=None, max_retries: int = 3):
         self.db = db
@@ -144,13 +239,20 @@ class Notifier:
         )
         if row is None:
             return None
-        import json
+        password_enc = _row_get(row, "password_enc", "")
+        secret_enc = _row_get(row, "oauth_client_secret_enc", "")
+        refresh_enc = _row_get(row, "oauth_refresh_token_enc", "")
         return {
             "host": row["host"],
             "port": row["port"],
             "encryption": row["encryption"],
             "username": row["username"],
-            "password": self.crypto.decrypt(row["password_enc"]),
+            "password": self.crypto.decrypt(password_enc) if password_enc else "",
+            "auth_method": _row_get(row, "auth_method", "password"),
+            "oauth_client_id": _row_get(row, "oauth_client_id", ""),
+            "oauth_client_secret": self.crypto.decrypt(secret_enc) if secret_enc else "",
+            "oauth_refresh_token": self.crypto.decrypt(refresh_enc) if refresh_enc else "",
+            "oauth_token_url": _row_get(row, "oauth_token_url", ""),
             "from_addr": row["from_addr"],
             "to_addrs": [a.strip() for a in (row["to_addrs"] or "").split(",") if a.strip()],
         }

@@ -106,9 +106,27 @@ sudo journalctl -u oracle-amd-panel -f
 
 > 以上参数**以服务商当前文档为准**，可能变化。授权码请在对应邮箱的“设置 → 账户 → POP3/SMTP/IMAP”中开启并生成。
 
+### 6.1 认证方式（basic 密码 / OAuth2）
+
+- **密码 / 应用专用密码（basic）**：使用 `server.login(username, password)`。Gmail 需开启两步验证并生成“应用专用密码”；QQ/163 使用“授权码”（不是登录密码）；Outlook/Office365 多数租户已关闭基础认证，请改用 OAuth2。
+- **OAuth2（XOAUTH2）**：用 `refresh_token` 换取 `access_token`，再以 `XOAUTH2` 认证。需填写 OAuth Client ID、Client Secret、Refresh Token；Token URL 可留空，按 SMTP 主机推断（Gmail / Outlook）。
+
+Token 端点与建议 scope：
+
+| 服务商 | Token URL | 建议 scope |
+|---|---|---|
+| Gmail | `https://oauth2.googleapis.com/token` | `https://mail.google.com/` |
+| Outlook / Office365 | `https://login.microsoftonline.com/common/oauth2/v2.0/token` | `https://outlook.office.com/SMTP.Send offline_access` |
+
+获取 refresh_token 概述：在对应云平台创建 OAuth 客户端（Google Cloud Console / Azure AD 应用注册），把 `redirect_uri` 指向可接收授权码的临时端点，用户授权后以授权码换取 token，即可得到 `refresh_token`（一次性操作，之后长期使用）。Google 需启用 Gmail API 并使用上述 scope；Microsoft 需在应用注册中允许公共客户端流并授予 `SMTP.Send`。
+
+端口建议：**465（SSL）或 587（STARTTLS）**；**25 端口常被封禁，不建议**。
+
+> **POP3/IMAP 仅用于收件，不能用于发送通知**；本面板仅增强 SMTP 发送能力，不引入 POP3/IMAP。
+
 ## 7. 通知测试、发送记录与排查
 
-- “通知设置”页可保存 SMTP 配置并**发送测试邮件**；返回 `{ok, stage, message}`，`stage` 区分 `connect/auth/from/to/send`。
+- “通知设置”页可保存 SMTP 配置并**发送测试邮件**；返回 `{ok, stage, message}`，`stage` 区分 `token/connect/auth/from/to/send`（`token` 表示 OAuth2 换取 access_token 失败）。
 - 测试失败不会保存为启用状态；同一时间只有一套启用的 SMTP 配置（保存时原子切换）。
 - 发送记录在“通知设置”页底部（最近 50 条）。
 - 常见失败：出站 587/465 端口被防火墙封禁（25 端口常被封，建议 465/587）；认证失败通常是用了登录密码而非授权码；

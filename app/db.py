@@ -101,6 +101,11 @@ CREATE TABLE IF NOT EXISTS smtp_configs (
   encryption TEXT NOT NULL,
   username TEXT NOT NULL,
   password_enc TEXT NOT NULL,
+  auth_method TEXT NOT NULL DEFAULT 'password',
+  oauth_client_id TEXT,
+  oauth_client_secret_enc TEXT,
+  oauth_refresh_token_enc TEXT,
+  oauth_token_url TEXT,
   from_addr TEXT NOT NULL,
   to_addrs TEXT NOT NULL,
   enabled INTEGER NOT NULL DEFAULT 0,
@@ -146,6 +151,23 @@ def _migrate_tasks(conn) -> None:
             conn.execute("ALTER TABLE tasks ADD COLUMN {} {}".format(column, ddl))
 
 
+# 旧库平滑升级：smtp_configs 表缺失列及对应 DDL（幂等）
+SMTP_COLUMN_MIGRATIONS = {
+    "auth_method": "TEXT NOT NULL DEFAULT 'password'",
+    "oauth_client_id": "TEXT",
+    "oauth_client_secret_enc": "TEXT",
+    "oauth_refresh_token_enc": "TEXT",
+    "oauth_token_url": "TEXT",
+}
+
+
+def _migrate_smtp(conn) -> None:
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(smtp_configs)").fetchall()}
+    for column, ddl in SMTP_COLUMN_MIGRATIONS.items():
+        if column not in existing:
+            conn.execute("ALTER TABLE smtp_configs ADD COLUMN {} {}".format(column, ddl))
+
+
 class Database:
     def __init__(self, path: str):
         self.path = path
@@ -166,6 +188,7 @@ class Database:
         try:
             conn.executescript(SCHEMA)
             _migrate_tasks(conn)
+            _migrate_smtp(conn)
             conn.commit()
         finally:
             conn.close()

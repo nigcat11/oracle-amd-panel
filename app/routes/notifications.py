@@ -1,4 +1,4 @@
-"""邮件通知配置与发送记录 API。"""
+"""邮件通知配置与发送记录 API（支持 password 与 OAuth2/XOAUTH2）。"""
 from fastapi import APIRouter, Request, Depends
 from fastapi.responses import JSONResponse
 
@@ -8,15 +8,65 @@ from ..db import iso
 
 router = APIRouter(prefix="/api/notifications", dependencies=[Depends(require_api_auth)])
 
+GMAIL_TOKEN_URL = "https://oauth2.googleapis.com/token"
+OUTLOOK_TOKEN_URL = "https://login.microsoftonline.com/common/oauth2/v2.0/token"
 
-def _config_from_body(body, crypto, existing_password_enc=None):
+
+def _row_get(row, key, default=None):
+    try:
+        if row is None or key not in row.keys():
+            return default
+        value = row[key]
+    except Exception:  # noqa: BLE001
+        return default
+    return default if value is None else value
+
+
+def infer_token_url(host: str) -> str:
+    """根据 SMTP 主机推断 OAuth2 token 端点（Gmail / Outlook）。"""
+    h = (host or "").lower()
+    if "gmail" in h:
+        return GMAIL_TOKEN_URL
+    if "outlook" in h or "office365" in h or "office" in h:
+        return OUTLOOK_TOKEN_URL
+    return ""
+
+
+def _config_from_body(body, crypto, existing=None):
+    host = (body.get("host") or "").strip()
+    auth_method = (body.get("auth_method") or "password").strip().lower()
+    if auth_method not in ("password", "oauth2"):
+        auth_method = "password"
+
+    if body.get("password"):
+        password_enc = crypto.encrypt(body["password"])
+    else:
+        password_enc = _row_get(existing, "password_enc", "") if existing is not None else ""
+
+    existing_secret = _row_get(existing, "oauth_client_secret_enc", "") if existing is not None else ""
+    existing_refresh = _row_get(existing, "oauth_refresh_token_enc", "") if existing is not None else ""
+    client_secret_enc = crypto.encrypt(body["oauth_client_secret"]) if body.get("oauth_client_secret") else (existing_secret or "")
+    refresh_token_enc = crypto.encrypt(body["oauth_refresh_token"]) if body.get("oauth_refresh_token") else (existing_refresh or "")
+
+    client_id = (body.get("oauth_client_id") or "").strip()
+    if not client_id and existing is not None:
+        client_id = _row_get(existing, "oauth_client_id", "") or ""
+    token_url = (body.get("oauth_token_url") or "").strip() or infer_token_url(host)
+    if not token_url and existing is not None:
+        token_url = _row_get(existing, "oauth_token_url", "") or ""
+
     return {
         "name": (body.get("name") or "default").strip() or "default",
-        "host": (body.get("host") or "").strip(),
+        "host": host,
         "port": int(body.get("port") or 587),
         "encryption": (body.get("encryption") or "starttls").strip().lower(),
         "username": (body.get("username") or "").strip(),
-        "password_enc": crypto.encrypt(body["password"]) if body.get("password") else (existing_password_enc or ""),
+        "password_enc": password_enc,
+        "auth_method": auth_method,
+        "oauth_client_id": client_id,
+        "oauth_client_secret_enc": client_secret_enc,
+        "oauth_refresh_token_enc": refresh_token_enc,
+        "oauth_token_url": token_url,
         "from_addr": (body.get("from_addr") or "").strip(),
         "to_addrs": (body.get("to_addrs") or "").strip(),
         "enabled": 1 if body.get("enabled") else 0,
@@ -36,23 +86,45 @@ async def save_smtp(request: Request, sess: dict = Depends(require_api_auth)):
         if not (body.get(field) or "").strip():
             return JSONResponse({"error": "missing_field", "message": "缺少字段：{}".format(field)},
                                 status_code=400)
+
     existing = db.one("SELECT * FROM smtp_configs WHERE name=?", ((body.get("name") or "default").strip(),))
-    cfg = _config_from_body(body, crypto, existing["password_enc"] if existing else None)
-    if not cfg["password_enc"]:
-        return JSONResponse({"error": "missing_password", "message": "首次配置必须填写 SMTP 密码"}, status_code=400)
+    cfg = _config_from_body(body, crypto, existing)
+
+    if cfg["auth_method"] == "password":
+        if not cfg["password_enc"]:
+            return JSONResponse({"error": "missing_password", "message": "首次配置必须填写 SMTP 密码"}, status_code=400)
+    else:
+        if not cfg["oauth_client_id"]:
+            return JSONResponse({"error": "missing_oauth_client_id", "message": "OAuth2 需要填写 OAuth Client ID"}, status_code=400)
+        if not cfg["oauth_client_secret_enc"]:
+            return JSONResponse({"error": "missing_oauth_client_secret", "message": "OAuth2 需要填写 OAuth Client Secret"}, status_code=400)
+        if not cfg["oauth_refresh_token_enc"]:
+            return JSONResponse({"error": "missing_oauth_refresh_token", "message": "OAuth2 需要填写 Refresh Token"}, status_code=400)
+        if not cfg["oauth_token_url"]:
+            return JSONResponse({"error": "missing_oauth_token_url",
+                                 "message": "无法从主机推断 OAuth2 Token URL，请手动填写"}, status_code=400)
+
     now = iso()
     with db.session() as conn:
         if cfg["enabled"]:
             conn.execute("UPDATE smtp_configs SET enabled=0")
         conn.execute(
             "INSERT INTO smtp_configs(name,host,port,encryption,username,password_enc,from_addr,"
-            "to_addrs,enabled,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?) "
+            "to_addrs,enabled,auth_method,oauth_client_id,oauth_client_secret_enc,"
+            "oauth_refresh_token_enc,oauth_token_url,updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(name) DO UPDATE SET host=excluded.host, port=excluded.port, "
             "encryption=excluded.encryption, username=excluded.username, "
             "password_enc=excluded.password_enc, from_addr=excluded.from_addr, "
-            "to_addrs=excluded.to_addrs, enabled=excluded.enabled, updated_at=excluded.updated_at",
+            "to_addrs=excluded.to_addrs, enabled=excluded.enabled, auth_method=excluded.auth_method, "
+            "oauth_client_id=excluded.oauth_client_id, "
+            "oauth_client_secret_enc=excluded.oauth_client_secret_enc, "
+            "oauth_refresh_token_enc=excluded.oauth_refresh_token_enc, "
+            "oauth_token_url=excluded.oauth_token_url, updated_at=excluded.updated_at",
             (cfg["name"], cfg["host"], cfg["port"], cfg["encryption"], cfg["username"],
-             cfg["password_enc"], cfg["from_addr"], cfg["to_addrs"], cfg["enabled"], now),
+             cfg["password_enc"], cfg["from_addr"], cfg["to_addrs"], cfg["enabled"],
+             cfg["auth_method"], cfg["oauth_client_id"], cfg["oauth_client_secret_enc"],
+             cfg["oauth_refresh_token_enc"], cfg["oauth_token_url"], now),
         )
     return {"ok": True}
 
@@ -61,33 +133,67 @@ async def save_smtp(request: Request, sess: dict = Depends(require_api_auth)):
 def get_smtp(request: Request):
     db = request.app.state.db
     rows = db.all("SELECT * FROM smtp_configs ORDER BY id ASC")
-    return {"configs": [{
-        "id": r["id"], "name": r["name"], "host": r["host"], "port": r["port"],
-        "encryption": r["encryption"], "username": r["username"], "from_addr": r["from_addr"],
-        "to_addrs": r["to_addrs"], "enabled": bool(r["enabled"]),
-        "last_result": r["last_result"], "last_error": r["last_error"],
-    } for r in rows]}
+    result = []
+    for r in rows:
+        item = {
+            "id": r["id"], "name": r["name"], "host": r["host"], "port": r["port"],
+            "encryption": r["encryption"], "username": r["username"], "from_addr": r["from_addr"],
+            "to_addrs": r["to_addrs"], "enabled": bool(r["enabled"]),
+            "last_result": r["last_result"], "last_error": r["last_error"],
+            "auth_method": _row_get(r, "auth_method", "password"),
+            "oauth_client_id": _row_get(r, "oauth_client_id", ""),
+            "oauth_token_url": _row_get(r, "oauth_token_url", ""),
+        }
+        result.append(item)
+    return {"configs": result}
 
 
 @router.post("/smtp/test")
 async def test_smtp(request: Request, sess: dict = Depends(require_api_auth)):
     require_csrf(request, sess)
+    db = request.app.state.db
     crypto = get_crypto(request)
     try:
         body = await request.json()
     except Exception:
         return JSONResponse({"error": "bad_request", "message": "请求体必须为 JSON"}, status_code=400)
-    cfg = _config_from_body(body, crypto)
-    if body.get("password"):
-        password = body["password"]
+
+    existing = db.one("SELECT * FROM smtp_configs WHERE name=?", ((body.get("name") or "default").strip(),))
+    cfg = _config_from_body(body, crypto, existing)
+    to_addrs = [a.strip() for a in (cfg["to_addrs"] or "").split(",") if a.strip()]
+
+    if cfg["auth_method"] == "oauth2":
+        client_id = cfg["oauth_client_id"]
+        client_secret = body.get("oauth_client_secret") or (
+            crypto.decrypt(_row_get(existing, "oauth_client_secret_enc", ""))
+            if existing is not None and _row_get(existing, "oauth_client_secret_enc", "") else "")
+        refresh_token = body.get("oauth_refresh_token") or (
+            crypto.decrypt(_row_get(existing, "oauth_refresh_token_enc", ""))
+            if existing is not None and _row_get(existing, "oauth_refresh_token_enc", "") else "")
+        token_url = cfg["oauth_token_url"]
+        if not (client_id and client_secret and refresh_token and token_url):
+            return {"ok": False, "stage": "config",
+                    "message": "OAuth2 配置不完整：需要 Client ID、Client Secret、Refresh Token 与 Token URL"}
+        send_cfg = {
+            "host": cfg["host"], "port": cfg["port"], "encryption": cfg["encryption"],
+            "username": cfg["username"], "from_addr": cfg["from_addr"], "to_addrs": to_addrs,
+            "auth_method": "oauth2", "oauth_client_id": client_id,
+            "oauth_client_secret": client_secret, "oauth_refresh_token": refresh_token,
+            "oauth_token_url": token_url,
+        }
     else:
-        existing = request.app.state.db.one("SELECT * FROM smtp_configs WHERE name=?", (cfg["name"],))
-        password = crypto.decrypt(existing["password_enc"]) if existing else ""
-    send_cfg = {
-        "host": cfg["host"], "port": cfg["port"], "encryption": cfg["encryption"],
-        "username": cfg["username"], "password": password, "from_addr": cfg["from_addr"],
-        "to_addrs": [a.strip() for a in cfg["to_addrs"].split(",") if a.strip()],
-    }
+        if body.get("password"):
+            password = body["password"]
+        elif existing is not None and _row_get(existing, "password_enc", ""):
+            password = crypto.decrypt(existing["password_enc"])
+        else:
+            password = ""
+        send_cfg = {
+            "host": cfg["host"], "port": cfg["port"], "encryption": cfg["encryption"],
+            "username": cfg["username"], "password": password, "from_addr": cfg["from_addr"],
+            "to_addrs": to_addrs, "auth_method": "password",
+        }
+
     subject, text, html = build_message("task_created", {
         "task_id": 0, "display_name": "测试邮件", "instance_ocid": "（测试）",
         "profile": "test", "availability_domain": "AD-1", "image_id": "（测试）", "boot_volume_gb": 50,

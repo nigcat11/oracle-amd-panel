@@ -523,6 +523,17 @@
     const form = document.getElementById("smtp-form");
     const msgEl = document.getElementById("smtp-msg");
     const tbody = document.querySelector("#logs-table tbody");
+    const authSel = document.getElementById("smtp-auth-method");
+    const basicBox = document.getElementById("smtp-basic");
+    const oauthBox = document.getElementById("smtp-oauth");
+
+    function syncAuth() {
+      const oauth = authSel && authSel.value === "oauth2";
+      if (basicBox) basicBox.classList.toggle("hidden", oauth);
+      if (oauthBox) oauthBox.classList.toggle("hidden", !oauth);
+    }
+    if (authSel) authSel.addEventListener("change", syncAuth);
+    syncAuth();
 
     function payloadFromForm() {
       const data = new FormData(form);
@@ -533,6 +544,11 @@
         encryption: data.get("encryption"),
         username: data.get("username"),
         password: data.get("password"),
+        auth_method: data.get("auth_method") || "password",
+        oauth_client_id: data.get("oauth_client_id"),
+        oauth_client_secret: data.get("oauth_client_secret"),
+        oauth_refresh_token: data.get("oauth_refresh_token"),
+        oauth_token_url: data.get("oauth_token_url"),
         from_addr: data.get("from_addr"),
         to_addrs: data.get("to_addrs"),
         enabled: data.get("enabled") === "on",
