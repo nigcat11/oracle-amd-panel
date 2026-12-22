@@ -205,7 +205,9 @@ class RealOciClient:
 
     def get_home_region(self):
         with self._config() as cfg:
-            rc = oci.identity.RegionClient(cfg)
+            # 注意：list_region_subscriptions() 属于 oci.identity.IdentityClient；
+            # 该 SDK 中不存在独立的 Region 客户端类（原任务书示例为笔误）。
+            rc = oci.identity.IdentityClient(cfg)
             subs = rc.list_region_subscriptions(self.profile["tenancy_ocid"]).data
             return next((s.region_name for s in subs if getattr(s, "is_home_region", False)), None)
 
