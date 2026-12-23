@@ -25,13 +25,16 @@ class SmtpSendError(Exception):
         self.message = message
 
 
-def build_xoauth2_string(username: str, access_token: str) -> bytes:
-    """构造 XOAUTH2 认证串（base64 编码的 bytes）。
+def build_xoauth2_string(username: str, access_token: str) -> str:
+    """构造 XOAUTH2 认证串（base64 编码的 ASCII str）。
 
+    注意：smtplib.SMTP.auth() 会对认证回调的返回值执行 ``.encode('ascii')``，
+    因此必须返回 str，不能在回调中返回 bytes（否则报
+    ``'bytes' object has no attribute 'encode'``）。
     明文格式：user=<username>\\x01auth=Bearer <access_token>\\x01\\x01
     """
     raw = "user=" + (username or "") + "\x01auth=Bearer " + (access_token or "") + "\x01\x01"
-    return base64.b64encode(raw.encode("utf-8"))
+    return base64.b64encode(raw.encode("utf-8")).decode("ascii")
 
 
 def get_oauth_access_token(token_url: str, client_id: str, client_secret: str, refresh_token: str) -> str:
@@ -207,7 +210,17 @@ class SmtpSender:
                         config.get("oauth_refresh_token"),
                     )
                     auth_string = build_xoauth2_string(username, access_token)
-                    server.auth("XOAUTH2", lambda challenge=None: auth_string)
+                    sent_once = [False]
+
+                    def _xoauth2_authobj(challenge=None):
+                        # 首次返回 ASCII str；若被再次带 challenge 调用（通常表示认证失败），
+                        # 返回空串以触发 smtplib 抛出 SMTPAuthenticationError，避免重复发送同一串。
+                        if sent_once[0]:
+                            return ""
+                        sent_once[0] = True
+                        return auth_string
+
+                    server.auth("XOAUTH2", _xoauth2_authobj)
                 elif username:
                     server.login(username, password)
             except SmtpSendError:

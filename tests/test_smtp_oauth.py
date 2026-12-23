@@ -19,7 +19,9 @@ from app.routes import notifications as notif_routes  # noqa: E402
 class XOAuth2StringTests(unittest.TestCase):
     def test_build_xoauth2_string_format(self):
         encoded = build_xoauth2_string("u@gmail.com", "TOKEN123")
-        self.assertIsInstance(encoded, bytes)
+        # 必须是 str（smtplib.auth 内部会 .encode('ascii')）
+        self.assertIsInstance(encoded, str)
+        encoded.encode("ascii")  # 复刻 smtplib 行为，不应报错
         decoded = base64.b64decode(encoded).decode("utf-8")
         self.assertEqual(decoded, "user=u@gmail.com\x01auth=Bearer TOKEN123\x01\x01")
 
@@ -106,8 +108,64 @@ class SmtpSenderOauthTests(unittest.TestCase):
         self.assertEqual(len(inst.auth_calls), 1)
         self.assertEqual(inst.auth_calls[0][0], "XOAUTH2")
         self.assertEqual(inst.login_calls, [])
-        auth_bytes = inst.auth_calls[0][1]()
-        decoded = base64.b64decode(auth_bytes).decode("utf-8")
+        callback = inst.auth_calls[0][1]
+        auth_value = callback()
+        self.assertIsInstance(auth_value, str)
+        auth_value.encode("ascii")  # 复刻 smtplib，不应报错
+        decoded = base64.b64decode(auth_value).decode("utf-8")
+        self.assertIn("auth=Bearer ATOKEN", decoded)
+        # 被再次带 challenge 调用时返回空串（触发 SMTPAuthenticationError，避免重复发送）
+        self.assertEqual(callback("challenge"), "")
+
+
+class _StrictAuthSMTP:
+    """复刻真实 smtplib.SMTP.auth 的行为：对回调返回值执行 .encode("ascii")。"""
+
+    instances = []
+
+    def __init__(self, *args, **kwargs):
+        self.encoded = None
+        self.login_calls = []
+        _StrictAuthSMTP.instances.append(self)
+
+    def ehlo(self):
+        pass
+
+    def starttls(self, context=None):
+        pass
+
+    def auth(self, mechanism, authobj):
+        self.encoded = authobj().encode("ascii")
+
+    def login(self, *args):
+        self.login_calls.append(args)
+
+    def send_message(self, msg):
+        pass
+
+    def quit(self):
+        pass
+
+
+class SmtpSenderSmtplibRegressionTests(unittest.TestCase):
+    def test_oauth2_authobj_str_survives_smtplib_encode(self):
+        _StrictAuthSMTP.instances = []
+        cfg = {
+            "host": "smtp.gmail.com", "port": 587, "encryption": "starttls",
+            "username": "u@gmail.com", "password": "",
+            "auth_method": "oauth2", "oauth_client_id": "cid",
+            "oauth_client_secret": "sec", "oauth_refresh_token": "ref",
+            "oauth_token_url": "https://oauth2.googleapis.com/token",
+            "from_addr": "u@gmail.com", "to_addrs": ["to@example.com"],
+        }
+        with mock.patch("app.notifier.smtplib.SMTP", _StrictAuthSMTP), \
+                mock.patch("app.notifier.get_oauth_access_token", return_value="ATOKEN"), \
+                mock.patch("app.notifier.ssl.create_default_context", return_value=object()):
+            SmtpSender().send(cfg, "subj", "text", "<b>html</b>")
+        inst = _StrictAuthSMTP.instances[-1]
+        self.assertEqual(inst.login_calls, [])
+        self.assertIsNotNone(inst.encoded)
+        decoded = base64.b64decode(inst.encoded).decode("utf-8")
         self.assertIn("auth=Bearer ATOKEN", decoded)
 
 

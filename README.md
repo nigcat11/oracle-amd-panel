@@ -262,5 +262,6 @@ OCI 的 “API Token” 实际是 **API 签名密钥**（User OCID + Fingerprint
   均带进程内 TTL 缓存与每分钟速率限制；缓存命中响应含 `cached: true` 与 `cached_at`；超限返回 429 且附 `Retry-After`。
 - 公网 IP：仅通过 `assign_public_ip=True` 获取 ephemeral IP，代码中不存在 reserved / 保留公网 IP 创建调用。
 - 实例规格：AMD 使用 `VM.Standard.E2.1.Micro`（不传 shape_config）；ARM 使用 `VM.Standard.A1.Flex` 并通过 `LaunchInstanceShapeConfigDetails(ocpus=..., memory_in_gbs=...)` 传入弹性规格。`tasks` 表新增 `instance_type / shape / ocpus / memory_gb / vpus_per_gb` 列，旧库启动时自动 `ALTER TABLE` 迁移（默认回填为 AMD / 10）。
+- XOAUTH2 认证串：`build_xoauth2_string()` 返回 base64 的 **ASCII str**（`smtplib.auth` 会自行 `.encode('ascii')`）；不要返回 bytes，否则报 `'bytes' object has no attribute 'encode'`。
 - 防绕过：所有创建请求在后端实时复核免费额度；请求若携带禁用字段一律 400 拒绝（清单集中维护于 `app/forbidden.py`）。
 - `.env` 仅含系统级配置；OCI 凭据与 SMTP 密码全部由前端录入并加密入库。
