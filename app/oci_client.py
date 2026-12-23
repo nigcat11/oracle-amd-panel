@@ -73,7 +73,10 @@ def vpus_label(value) -> str:
     return ""
 
 
-OS_WHITELIST = ("oracle linux", "ubuntu", "centos")
+# 无授权费的免费 OS（排除 Windows / Red Hat 等可能计费 OS）
+OS_WHITELIST = ("oracle linux", "ubuntu", "centos", "almalinux", "rocky", "debian")
+# 明确排除的付费 OS 关键字
+OS_EXCLUDED = ("windows", "red hat", "rhel")
 
 
 def _num(value):
@@ -83,6 +86,25 @@ def _num(value):
     except (TypeError, ValueError):
         return value
     return int(value) if value == int(value) else value
+
+
+def _img_get(image, key, default=None):
+    """统一读取 SDK Image 对象或测试用 dict 的字段。"""
+    if isinstance(image, dict):
+        value = image.get(key, default)
+    else:
+        value = getattr(image, key, default)
+    return value
+
+
+def _err_summary(exc) -> str:
+    """把异常转成简短可读摘要（用于 scope_warning）。"""
+    if isinstance(exc, oci.exceptions.ServiceError):
+        msg = getattr(exc, "message", None) or getattr(exc, "code", "")
+        text = "{} (status {})".format(msg, getattr(exc, "status", ""))
+    else:
+        text = str(exc)
+    return (text or exc.__class__.__name__)[:200]
 
 # 只读调用缓存 TTL 与速率上限：call_name -> (ttl_seconds, per_minute_limit)
 READ_POLICY = {
@@ -220,10 +242,12 @@ class RealOciClient:
     def list_images(self, shape: str = SHAPE):
         with self._config() as cfg:
             cc = oci.core.ComputeClient(cfg)
+            # 不按 shape 硬过滤（否则 Ubuntu 等会被 OCI 过滤掉）；
+            # 取该 tenancy 可见的全部镜像，再在本地按 OS 白名单 + 架构过滤。
             resp = oci.pagination.list_call_get_all_results(
-                cc.list_images, self.profile["tenancy_ocid"], shape=shape
+                cc.list_images, self.profile["tenancy_ocid"]
             )
-            return _filter_images(resp.data)
+            return _filter_images(resp.data, shape)
 
     def _sum_storage(self, blockstorage_client, compartment_id):
         # 注意：list_boot_volumes / list_volumes 属于 oci.core.BlockstorageClient，
@@ -247,6 +271,9 @@ class RealOciClient:
             tenancy = self.profile["tenancy_ocid"]
             scope = "multi_compartment"
             warning = None
+
+            # 1) 列出 compartment；失败则降级为只统计配置 compartment
+            comp_ids = [tenancy]
             try:
                 comps = oci.pagination.list_call_get_all_results(
                     ic.list_compartments,
@@ -255,19 +282,47 @@ class RealOciClient:
                     access_level="ACCESSIBLE",
                 )
                 comp_ids = [tenancy] + [c.id for c in comps.data]
-                used = sum(self._sum_storage(bc, cid) for cid in comp_ids)
-            except oci.exceptions.ServiceError as exc:
-                if exc.status in (401, 403, 404):
-                    used = self._sum_storage(bc, tenancy)
-                    scope = "single_compartment"
-                    warning = ("当前凭据无权跨 compartment 查询，统计仅覆盖配置的 compartment，"
-                               "可能不完整。请到 OCI 控制台确认总存储占用后再提交。")
-                else:
-                    raise
-            stats = self._instance_stats(cc, tenancy)
+            except Exception as exc:  # noqa: BLE001
+                scope = "single_compartment"
+                warning = ("无法列出所有 compartment（{}），统计仅覆盖配置的 compartment，"
+                           "可能不完整。请到 OCI 控制台确认总存储占用后再提交。").format(_err_summary(exc))
+
+            # 2) 逐个 compartment 求和；单个失败跳过，不阻塞其它
+            used = 0
+            any_success = False
+            failures = []
+            for cid in comp_ids:
+                try:
+                    used += self._sum_storage(bc, cid)
+                    any_success = True
+                except Exception as exc:  # noqa: BLE001
+                    failures.append(exc)
+
+            if not any_success:
+                used = None
+                scope = "unknown"
+                first = _err_summary(failures[0]) if failures else "未知错误"
+                warning = ("无法获取存储配额：{}。请到 OCI 控制台确认总占用后手动设置启动卷大小。"
+                           ).format(first)
+            elif failures:
+                extra = "部分 compartment 查询失败（{} 个），统计可能不完整：{}".format(
+                    len(failures), _err_summary(failures[0]))
+                warning = (warning + " " + extra).strip() if warning else extra
+
+            # 3) 实例统计失败不影响主流程，置 0 并附加警告
+            try:
+                stats = self._instance_stats(cc, tenancy)
+            except Exception as exc:  # noqa: BLE001
+                stats = {"amd_count": 0, "arm_ocpus_used": 0,
+                         "arm_mem_used": 0, "arm_instance_count": 0}
+                extra = "实例统计获取失败：{}".format(_err_summary(exc))
+                warning = (warning + " " + extra).strip() if warning else extra
+
+            used_gb = None if used is None else int(used)
+            remaining_gb = None if used_gb is None else max(0, FREE_STORAGE_LIMIT_GB - used_gb)
             return {
-                "used_gb": int(used),
-                "remaining_gb": max(0, FREE_STORAGE_LIMIT_GB - int(used)),
+                "used_gb": used_gb,
+                "remaining_gb": remaining_gb,
                 "limit_gb": FREE_STORAGE_LIMIT_GB,
                 "scope": scope,
                 "scope_warning": warning,
@@ -345,32 +400,60 @@ class RealOciClient:
             return cc.launch_instance(details).data
 
 
-def _filter_images(images) -> list:
+def _filter_images(images, shape=None) -> list:
+    """按可用状态、免费 OS 白名单与架构过滤镜像。
+
+    - 保留 lifecycle_state == "AVAILABLE"；
+    - 免费 OS 白名单：oracle linux / ubuntu / centos / almalinux / rocky / debian；
+      排除 windows / red hat 等可能计费 OS；
+    - ARM(shape==SHAPE_ARM)：只保留 display_name/version 含 aarch64/arm 的镜像；
+      AMD：排除 display_name 含 aarch64 的镜像（取不到架构信息则保留）。
+    """
     result = []
     for im in images:
-        if getattr(im, "lifecycle_state", None) != "AVAILABLE":
+        if _img_get(im, "lifecycle_state") != "AVAILABLE":
             continue
-        os_name = getattr(im, "operating_system", "") or ""
-        reason = None
-        tags = dict(getattr(im, "freeform_tags", {}) or {})
-        defined = getattr(im, "defined_tags", {}) or {}
+        os_name = _img_get(im, "operating_system", "") or ""
+        os_lower = os_name.strip().lower()
+        display_name = _img_get(im, "display_name", "") or ""
+        display_lower = display_name.lower()
+        version = _img_get(im, "operating_system_version", "") or ""
+
+        # 排除可能计费 OS
+        if any(word in os_lower for word in OS_EXCLUDED):
+            continue
+
+        # 架构适配
+        arch_blob = display_lower + " " + version.lower()
+        if shape == SHAPE_ARM:
+            if not ("aarch64" in arch_blob or "arm" in arch_blob):
+                continue
+        elif shape is not None:
+            if "aarch64" in display_lower:
+                continue
+
+        # Always Free 标签优先；否则免费 OS 白名单
+        tags = dict(_img_get(im, "freeform_tags", {}) or {})
+        defined = _img_get(im, "defined_tags", {}) or {}
         flat_tags = " ".join(list(tags.keys()) + list(tags.values())).lower()
         flat_defined = json.dumps(defined, default=str).lower()
         if "always free" in flat_tags or "alwaysfree" in flat_tags or "always free" in flat_defined:
             reason = "Always Free 标记"
-        elif os_name.strip().lower() in OS_WHITELIST:
-            reason = "OS 白名单"
+        elif any(word in os_lower for word in OS_WHITELIST):
+            reason = "OS 白名单（免费 OS）"
         else:
             continue
-        size_mbs = int(getattr(im, "size_in_mbs", 0) or 0)
+
+        size_mbs = int(_img_get(im, "size_in_mbs", 0) or 0)
         default_gb = max(1, int(round(size_mbs / 1024.0))) if size_mbs else 50
         result.append({
-            "id": getattr(im, "id", None),
-            "display_name": getattr(im, "display_name", ""),
+            "id": _img_get(im, "id"),
+            "display_name": display_name,
             "operating_system": os_name,
-            "operating_system_version": getattr(im, "operating_system_version", ""),
+            "operating_system_version": version,
             "default_boot_gb": default_gb,
             "filter_reason": reason,
+            "shape": shape,
         })
     return result
 
@@ -391,13 +474,25 @@ class FakeOciClient:
         self.images = images or [
             {"id": "ocid1.image.oc1..fake_ol8", "display_name": "Oracle-Linux-8",
              "operating_system": "Oracle Linux", "operating_system_version": "8",
-             "default_boot_gb": 50, "filter_reason": "OS 白名单"},
+             "size_in_mbs": 51200, "lifecycle_state": "AVAILABLE"},
+            {"id": "ocid1.image.oc1..fake_centos9", "display_name": "CentOS-Stream-9",
+             "operating_system": "CentOS", "operating_system_version": "9",
+             "size_in_mbs": 51200, "lifecycle_state": "AVAILABLE"},
             {"id": "ocid1.image.oc1..fake_ubuntu22", "display_name": "Canonical-Ubuntu-22.04",
              "operating_system": "Ubuntu", "operating_system_version": "22.04",
-             "default_boot_gb": 50, "filter_reason": "OS 白名单"},
+             "size_in_mbs": 51200, "lifecycle_state": "AVAILABLE"},
+            {"id": "ocid1.image.oc1..fake_ol8_arm", "display_name": "Oracle-Linux-8-aarch64",
+             "operating_system": "Oracle Linux", "operating_system_version": "8 (aarch64)",
+             "size_in_mbs": 51200, "lifecycle_state": "AVAILABLE"},
+            {"id": "ocid1.image.oc1..fake_ubuntu22_arm", "display_name": "Canonical-Ubuntu-22.04-aarch64",
+             "operating_system": "Ubuntu", "operating_system_version": "22.04",
+             "size_in_mbs": 51200, "lifecycle_state": "AVAILABLE"},
+            {"id": "ocid1.image.oc1..fake_windows", "display_name": "Windows-Server-2022",
+             "operating_system": "Windows", "operating_system_version": "2022",
+             "size_in_mbs": 51200, "lifecycle_state": "AVAILABLE"},
         ]
-        # ARM 架构兼容镜像；未提供时复用默认镜像（仅用于测试）
-        self.arm_images = arm_images if arm_images is not None else self.images
+        if arm_images:
+            self.images = list(self.images) + list(arm_images)
         self.used_gb = used_gb
         self.scope = scope
         self.scope_warning = None
@@ -437,8 +532,7 @@ class FakeOciClient:
     def list_images(self, shape=SHAPE):
         self.calls["images"] += 1
         self.last_images_shape = shape
-        source = self.arm_images if shape == SHAPE_ARM else self.images
-        return [dict(i) for i in source]
+        return _filter_images(self.images, shape)
 
     def fetch_free_storage(self):
         self.calls["free_storage"] += 1

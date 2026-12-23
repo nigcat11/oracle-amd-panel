@@ -22,7 +22,7 @@ def payload(profile_id, **over):
         "profile_id": profile_id,
         "display_name": "arm-free-test",
         "availability_domain": "AD-1",
-        "image_id": "ocid1.image.oc1..fake_ol8",
+        "image_id": "ocid1.image.oc1..fake_ol8_arm",
         "boot_volume_gb": 50,
         "subnet_id": "ocid1.subnet.oc1..fixture",
         "retry_interval_secs": 60,

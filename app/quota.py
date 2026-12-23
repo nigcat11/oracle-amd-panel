@@ -59,9 +59,12 @@ def profile_to_creds(profile_row, crypto) -> dict:
     }
 
 
-def allowed_max_boot_gb(free_storage: dict) -> int:
-    """返回当前允许的最大启动卷大小（GB）。"""
-    remaining = int(free_storage.get("remaining_gb", 0) or 0)
+def allowed_max_boot_gb(free_storage: dict):
+    """返回当前允许的最大启动卷大小（GB）；存储未知时返回 None。"""
+    remaining = free_storage.get("remaining_gb")
+    if remaining is None:
+        return None
+    remaining = int(remaining)
     if free_storage.get("scope") == "single_compartment":
         return max(0, min(remaining, SINGLE_COMPARTMENT_CAP_GB))
     return max(0, min(remaining, FREE_STORAGE_LIMIT_GB))

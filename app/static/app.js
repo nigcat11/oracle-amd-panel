@@ -379,7 +379,8 @@
       const images = (r.data && r.data.images) || [];
       state.images = images;
       if (!images.length) { box.innerHTML = '<p class="muted">没有可用的免费合格镜像</p>'; return; }
-      document.getElementById("image-filter-note").textContent = "筛选依据：" + (images[0].filter_reason || "OS 白名单");
+      document.getElementById("image-filter-note").textContent =
+        "共 " + images.length + " 个符合免费条件的镜像（已按架构适配）";
       box.innerHTML = images.map(function (im, idx) {
         return '<div class="image-item" data-idx="' + idx + '"><b>' + esc(im.display_name) + "</b><br>" +
           '<span class="muted">' + esc(im.operating_system) + " " + esc(im.operating_system_version) +
@@ -407,9 +408,11 @@
     function renderStorage(data) {
       state.storage = data;
       const box = document.getElementById("w-storage");
+      const usedText = data.used_gb == null ? "未知" : data.used_gb + " GB";
+      const remainText = data.remaining_gb == null ? "未知" : data.remaining_gb + " GB";
       box.innerHTML =
-        "<div><span>已用存储</span><b>" + data.used_gb + " GB</b></div>" +
-        "<div><span>剩余免费存储</span><b>" + data.remaining_gb + " GB</b></div>" +
+        "<div><span>已用存储</span><b>" + usedText + "</b></div>" +
+        "<div><span>剩余免费存储</span><b>" + remainText + "</b></div>" +
         "<div><span>统计范围</span><b>" + esc(data.scope) + "</b></div>" +
         "<div><span>AMD 实例</span><b>" + data.amd_count + " / " + data.amd_limit + "</b></div>" +
         "<div><span>ARM 已用</span><b>OCPU " + (data.arm_ocpus_used != null ? data.arm_ocpus_used : 0) +
@@ -422,9 +425,14 @@
       if (data.scope === "single_compartment") {
         warn.textContent = (data.scope_warning || "") + " 统计范围不完整，已收紧可分配额度至 50 GB；如需更大启动卷，请在控制台确认总占用后手动调整。";
         warn.classList.remove("hidden");
+      } else if (data.scope === "unknown" || data.remaining_gb == null) {
+        warn.textContent = "无法自动获取存储配额（" + (data.scope_warning || "未知原因") +
+          "），请到 OCI 控制台确认总占用后手动设置启动卷大小。";
+        warn.classList.remove("hidden");
       } else { warn.classList.add("hidden"); }
       const boot = document.getElementById("w-boot");
-      const maxGb = data.max_boot_gb != null ? data.max_boot_gb : data.remaining_gb;
+      const maxGb = data.max_boot_gb != null ? data.max_boot_gb
+        : (data.remaining_gb != null ? data.remaining_gb : 50);
       boot.min = state.image ? state.image.default_boot_gb : 1;
       boot.max = Math.max(boot.min, maxGb);
       if (!boot.value) boot.value = boot.min;
@@ -436,7 +444,10 @@
       const url = "/api/profiles/" + state.selectedProfile + "/free-storage" + (refresh ? "?refresh=1" : "");
       const r = await api(url);
       if (r.status === 429) { setMsg(m, "操作过于频繁，请稍后再试（Retry-After " + (r.data ? "" : "") + "）", false); return; }
-      if (!r.ok) { setMsg(m, (r.data && r.data.message) || "加载剩余额度失败", false); return; }
+      if (!r.ok) {
+        setMsg(m, (r.data && (r.data.message || r.data.detail || r.data.error)) || "加载剩余额度失败", false);
+        return;
+      }
       renderStorage(r.data);
     }
 
