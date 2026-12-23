@@ -100,3 +100,5 @@ a { color: var(--primary); }
 .pem-upload.dragover { border-color: var(--primary); background: #eff6ff; }
 .pem-upload input[type="file"] { margin-top: 0; }
 .pem-upload .muted { margin: 6px 0 0; }
+.token-box { white-space: pre-wrap; word-break: break-all; font-family: monospace; font-size: 12px; margin: 4px 0 0; background: #f8fafc; border: 1px solid var(--border); border-radius: 6px; padding: 8px; }
+.copy-btn { font-size: 13px; }

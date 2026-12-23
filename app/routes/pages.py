@@ -3,6 +3,8 @@ from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse
 
 from .. import auth
+from .. import oauth_state
+from ..notifier import SmtpSendError, exchange_code_for_tokens
 from ..deps import (
     templates, template_context, guard_page, get_session, COOKIE_NAME,
 )
@@ -80,3 +82,56 @@ def wizard_page(request: Request):
 @router.get("/notifications")
 def notifications_page(request: Request):
     return _protected(request, "notifications.html")
+
+
+@router.get("/notifications/oauth")
+def oauth_helper_page(request: Request):
+    return _protected(request, "oauth_helper.html")
+
+
+@router.get("/notifications/oauth/callback")
+def oauth_callback(request: Request, code: str = None, state: str = None,
+                   error: str = None, error_description: str = None):
+    redirect = guard_page(request)
+    if redirect:
+        return redirect
+    sess = get_session(request)
+
+    def render_error(stage, message):
+        return templates.TemplateResponse(
+            request, "oauth_result.html",
+            template_context(request, error=True, stage=stage, message=message),
+        )
+
+    if error:
+        return render_error("provider", "服务商返回错误：{}".format(error_description or error))
+    if not state:
+        return render_error("state", "缺少 state 参数，请重新发起授权。")
+
+    entry = oauth_state.take_state(state)
+    if entry is None:
+        return render_error("state", "state 失效或已过期（超过 15 分钟或已被使用），请重新发起授权。")
+    if entry.get("csrf") != sess.get("c") or entry.get("username") != sess.get("u"):
+        return render_error("state", "state 与当前登录会话不匹配，请重新发起授权。")
+    if not code:
+        return render_error("param", "缺少授权码 code，请重新发起授权。")
+
+    cfg = entry["config"]
+    try:
+        tokens = exchange_code_for_tokens(
+            cfg.get("token_url"), cfg.get("client_id"), cfg.get("client_secret"),
+            code, cfg.get("redirect_uri"),
+        )
+    except SmtpSendError as exc:
+        return render_error(exc.stage, exc.message)
+    except Exception as exc:  # noqa: BLE001
+        return render_error("token", "授权码换取 token 失败：{}".format(exc))
+
+    return templates.TemplateResponse(
+        request, "oauth_result.html",
+        template_context(
+            request, error=False, tokens=tokens, provider=cfg.get("provider"),
+            client_id=cfg.get("client_id"), token_url=cfg.get("token_url"),
+            redirect_uri=cfg.get("redirect_uri"),
+        ),
+    )

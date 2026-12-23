@@ -585,6 +585,104 @@
     loadLogs();
   }
 
+  // ---------------- OAuth2 授权助手 ----------------
+  function initOAuthHelper() {
+    const form = document.getElementById("oauth-form");
+    const msgEl = document.getElementById("oauth-msg");
+    const providerSel = document.getElementById("oauth-provider");
+    const redirectInput = document.getElementById("oauth-redirect-uri");
+    const scopeInput = document.getElementById("oauth-scope");
+    const authUrlInput = document.getElementById("oauth-authorize-url");
+    const tokenUrlInput = document.getElementById("oauth-token-url");
+
+    const presets = {
+      outlook: {
+        authorize_url: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+        token_url: "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+        scope: "https://outlook.office.com/SMTP.Send offline_access",
+      },
+      gmail: {
+        authorize_url: "https://accounts.google.com/o/oauth2/v2/auth",
+        token_url: "https://oauth2.googleapis.com/token",
+        scope: "https://mail.google.com/",
+      },
+      custom: {},
+    };
+
+    if (redirectInput && !redirectInput.value) {
+      redirectInput.value = window.location.origin + "/notifications/oauth/callback";
+    }
+
+    function applyPreset() {
+      const preset = presets[providerSel && providerSel.value] || {};
+      if (scopeInput && preset.scope !== undefined) scopeInput.value = preset.scope;
+      if (authUrlInput && preset.authorize_url !== undefined) authUrlInput.value = preset.authorize_url;
+      if (tokenUrlInput && preset.token_url !== undefined) tokenUrlInput.value = preset.token_url;
+    }
+    if (providerSel) providerSel.addEventListener("change", applyPreset);
+    applyPreset();
+
+    form.addEventListener("submit", async function (e) {
+      e.preventDefault();
+      const data = new FormData(form);
+      const payload = {
+        provider: data.get("provider") || "custom",
+        client_id: data.get("client_id"),
+        client_secret: data.get("client_secret"),
+        redirect_uri: data.get("redirect_uri"),
+        scope: data.get("scope"),
+        authorize_url: data.get("authorize_url"),
+        token_url: data.get("token_url"),
+      };
+      if (!payload.client_id || !payload.client_secret || !payload.redirect_uri) {
+        setMsg(msgEl, "请填写 Client ID、Client Secret 与 redirect_uri", false);
+        return;
+      }
+      setMsg(msgEl, "正在生成授权链接…", null);
+      const r = await api("/api/notifications/oauth/authorize-url", {
+        method: "POST", body: JSON.stringify(payload),
+      });
+      if (r.ok && r.data && r.data.authorize_url) {
+        window.location.href = r.data.authorize_url;
+      } else {
+        setMsg(msgEl, (r.data && r.data.message) || "生成授权链接失败", false);
+      }
+    });
+  }
+
+  function initOAuthResult() {
+    const msgEl = document.getElementById("oauth-result-msg");
+    document.querySelectorAll(".copy-btn").forEach(function (btn) {
+      btn.addEventListener("click", async function () {
+        const target = document.getElementById(btn.getAttribute("data-target"));
+        if (!target) return;
+        try {
+          await navigator.clipboard.writeText(target.textContent || "");
+          setMsg(msgEl, "已复制到剪贴板", true);
+        } catch (e) {
+          setMsg(msgEl, "复制失败，请手动选择并复制", false);
+        }
+      });
+    });
+    const saveBtn = document.getElementById("save-refresh-btn");
+    if (saveBtn) {
+      saveBtn.addEventListener("click", async function () {
+        setMsg(msgEl, "正在保存 refresh_token…", null);
+        const payload = {
+          refresh_token: saveBtn.getAttribute("data-refresh-token"),
+          provider: saveBtn.getAttribute("data-provider"),
+          oauth_client_id: saveBtn.getAttribute("data-client-id"),
+          oauth_token_url: saveBtn.getAttribute("data-token-url"),
+        };
+        const r = await api("/api/notifications/oauth/save-refresh-token", {
+          method: "POST", body: JSON.stringify(payload),
+        });
+        if (r.ok) { setMsg(msgEl, "已保存到当前 SMTP 配置（OAuth2）。", true); }
+        else { setMsg(msgEl, (r.data && r.data.message) || "保存失败", false); }
+      });
+    }
+  }
+
   const inits = {
     setup: initSetup,
     login: initLogin,
@@ -593,6 +691,8 @@
     task_detail: initTaskDetail,
     wizard: initWizard,
     notifications: initNotifications,
+    oauth_helper: initOAuthHelper,
+    oauth_result: initOAuthResult,
   };
 
   document.addEventListener("DOMContentLoaded", function () {

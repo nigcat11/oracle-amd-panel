@@ -78,6 +78,87 @@ def get_oauth_access_token(token_url: str, client_id: str, client_secret: str, r
     return token
 
 
+def build_authorize_url(authorize_url: str, client_id: str, redirect_uri: str,
+                        scope: str, state: str, extra_params: dict = None) -> str:
+    """拼接 OAuth2 授权码流程的 authorize URL（正确 URL 编码 scope 等）。"""
+    if not authorize_url:
+        raise SmtpSendError("authorize", "缺少 OAuth2 授权端点 authorize_url")
+    params = {
+        "client_id": client_id or "",
+        "response_type": "code",
+        "redirect_uri": redirect_uri or "",
+        "scope": scope or "",
+        "state": state or "",
+    }
+    if extra_params:
+        for key, value in extra_params.items():
+            if value is not None:
+                params[key] = value
+    separator = "&" if urllib.parse.urlparse(authorize_url).query else "?"
+    return authorize_url + separator + urllib.parse.urlencode(params)
+
+
+def exchange_code_for_tokens(token_url: str, client_id: str, client_secret: str,
+                             code: str, redirect_uri: str) -> dict:
+    """用授权码 code 换取 token（仅标准库 urllib）。
+
+    返回 {access_token, refresh_token, expires_in, scope, token_type}；
+    HTTP/网络/服务商错误/缺少 access_token 均抛 SmtpSendError(stage="token")。
+    """
+    if not token_url:
+        raise SmtpSendError("token", "缺少 OAuth2 Token URL")
+    if not code:
+        raise SmtpSendError("token", "缺少授权码 code")
+    data = urllib.parse.urlencode({
+        "grant_type": "authorization_code",
+        "code": code or "",
+        "client_id": client_id or "",
+        "client_secret": client_secret or "",
+        "redirect_uri": redirect_uri or "",
+    }).encode("utf-8")
+    request = urllib.request.Request(
+        token_url,
+        data=data,
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Accept": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            body = response.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", errors="replace")[:300]
+        except Exception:  # noqa: BLE001
+            pass
+        raise SmtpSendError("token", "授权码换取 token 失败（HTTP {}）：{}".format(exc.code, detail or exc))
+    except Exception as exc:  # noqa: BLE001
+        raise SmtpSendError("token", "授权码换取 token 失败：{}".format(exc))
+
+    try:
+        payload = json.loads(body)
+    except Exception:  # noqa: BLE001
+        raise SmtpSendError("token", "token 响应不是合法 JSON：{}".format(body[:200]))
+
+    if payload.get("error"):
+        code = payload.get("error")
+        desc = payload.get("error_description")
+        reason = "{}：{}".format(code, desc) if desc else code
+        raise SmtpSendError("token", "服务商返回错误：{}".format(reason))
+    if not payload.get("access_token"):
+        raise SmtpSendError("token", "token 响应缺少 access_token：{}".format(body[:200]))
+    return {
+        "access_token": payload.get("access_token"),
+        "refresh_token": payload.get("refresh_token"),
+        "expires_in": payload.get("expires_in"),
+        "scope": payload.get("scope"),
+        "token_type": payload.get("token_type"),
+    }
+
+
 class SmtpSender:
     """真实 SMTP 发送，校验证书，按任务书 8.2 实现。"""
 

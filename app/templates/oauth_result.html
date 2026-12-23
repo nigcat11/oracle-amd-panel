@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block page %}oauth_result{% endblock %}
+{% block title %}OAuth2 授权结果 · Oracle AMD 面板{% endblock %}
+{% block content %}
+<h1>OAuth2 授权结果</h1>
+
+{% if error %}
+  <div class="warnbox">
+    授权失败 [{{ stage }}]：{{ message }}
+  </div>
+  <div class="actions">
+    <a class="btn-link" href="/notifications/oauth">返回重新授权</a>
+    <a class="btn-link secondary" href="/notifications">返回通知设置</a>
+  </div>
+{% else %}
+  <div class="warnbox">
+    授权成功。请复制 <code>refresh_token</code> 保存到“通知设置”的 OAuth2 配置中；<code>access_token</code> 会过期，通常无需长期保存。
+  </div>
+  <section class="card">
+    <div class="kv">
+      <div><span>access_token</span><b><pre class="token-box" id="tok-access_token">{{ tokens.access_token }}</pre></b></div>
+      <div><span>refresh_token</span><b><pre class="token-box" id="tok-refresh_token">{{ tokens.refresh_token or '（服务商未返回 refresh_token）' }}</pre></b></div>
+      <div><span>expires_in</span><b><code id="tok-expires_in">{{ tokens.expires_in if tokens.expires_in is not none else '-' }}</code></b></div>
+      <div><span>token_type</span><b><code id="tok-token_type">{{ tokens.token_type or '-' }}</code></b></div>
+      <div><span>scope</span><b><code id="tok-scope">{{ tokens.scope or '-' }}</code></b></div>
+      <div><span>provider / client_id</span><b><code>{{ provider or '-' }} / {{ client_id or '-' }}</code></b></div>
+    </div>
+    <div class="actions">
+      <button type="button" class="copy-btn" data-target="tok-access_token">复制 access_token</button>
+      <button type="button" class="copy-btn" data-target="tok-refresh_token">复制 refresh_token</button>
+      <button type="button" class="copy-btn" data-target="tok-scope">复制 scope</button>
+    </div>
+    {% if tokens.refresh_token %}
+    <div class="actions">
+      <button type="button" class="primary" id="save-refresh-btn"
+              data-refresh-token="{{ tokens.refresh_token }}"
+              data-provider="{{ provider or '' }}"
+              data-client-id="{{ client_id or '' }}"
+              data-token-url="{{ token_url or '' }}">把此 refresh_token 保存到当前 SMTP 配置（OAuth2）</button>
+    </div>
+    {% endif %}
+    <div id="oauth-result-msg" class="msg"></div>
+  </section>
+{% endif %}
+{% endblock %}

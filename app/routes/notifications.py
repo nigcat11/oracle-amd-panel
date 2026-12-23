@@ -2,7 +2,8 @@
 from fastapi import APIRouter, Request, Depends
 from fastapi.responses import JSONResponse
 
-from ..notifier import SmtpSender, SmtpSendError, build_message
+from ..notifier import SmtpSender, SmtpSendError, build_message, build_authorize_url
+from ..oauth_state import create_state
 from ..deps import require_api_auth, require_csrf, get_crypto
 from ..db import iso
 
@@ -10,6 +11,20 @@ router = APIRouter(prefix="/api/notifications", dependencies=[Depends(require_ap
 
 GMAIL_TOKEN_URL = "https://oauth2.googleapis.com/token"
 OUTLOOK_TOKEN_URL = "https://login.microsoftonline.com/common/oauth2/v2.0/token"
+
+PROVIDER_DEFAULTS = {
+    "outlook": {
+        "authorize_url": "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+        "token_url": OUTLOOK_TOKEN_URL,
+        "scope": "https://outlook.office.com/SMTP.Send offline_access",
+    },
+    "gmail": {
+        "authorize_url": "https://accounts.google.com/o/oauth2/v2/auth",
+        "token_url": GMAIL_TOKEN_URL,
+        "scope": "https://mail.google.com/",
+    },
+    "custom": {},
+}
 
 
 def _row_get(row, key, default=None):
@@ -205,6 +220,88 @@ async def test_smtp(request: Request, sess: dict = Depends(require_api_auth)):
         return {"ok": False, "stage": exc.stage, "message": exc.message}
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "stage": "send", "message": str(exc)}
+
+
+@router.post("/oauth/authorize-url")
+async def oauth_authorize_url(request: Request, sess: dict = Depends(require_api_auth)):
+    """生成 OAuth2 授权码流程的 authorize URL；client_secret 仅存服务端临时表。"""
+    require_csrf(request, sess)
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "bad_request", "message": "请求体必须为 JSON"}, status_code=400)
+
+    provider = (body.get("provider") or "custom").strip().lower()
+    defaults = PROVIDER_DEFAULTS.get(provider, {})
+    client_id = (body.get("client_id") or "").strip()
+    client_secret = body.get("client_secret") or ""
+    redirect_uri = (body.get("redirect_uri") or "").strip()
+    scope = (body.get("scope") or "").strip() or defaults.get("scope", "")
+    authorize_url = (body.get("authorize_url") or "").strip() or defaults.get("authorize_url", "")
+    token_url = (body.get("token_url") or "").strip() or defaults.get("token_url", "")
+
+    if not client_id:
+        return JSONResponse({"error": "missing_client_id", "message": "请填写 OAuth Client ID"}, status_code=400)
+    if not client_secret:
+        return JSONResponse({"error": "missing_client_secret", "message": "请填写 OAuth Client Secret"}, status_code=400)
+    if not redirect_uri:
+        return JSONResponse({"error": "missing_redirect_uri", "message": "请填写回调地址 redirect_uri"}, status_code=400)
+    if not authorize_url:
+        return JSONResponse({"error": "missing_authorize_url", "message": "请填写授权端点 authorize_url"}, status_code=400)
+    if not token_url:
+        return JSONResponse({"error": "missing_token_url", "message": "请填写 Token 端点 token_url"}, status_code=400)
+
+    config = {
+        "provider": provider,
+        "client_id": client_id,
+        "client_secret": client_secret,
+        "token_url": token_url,
+        "redirect_uri": redirect_uri,
+        "scope": scope,
+        "authorize_url": authorize_url,
+    }
+    state = create_state(config, sess.get("c"), sess.get("u"))
+    extra_params = {"access_type": "offline", "prompt": "consent"} if provider == "gmail" else {"response_mode": "query"}
+    try:
+        url = build_authorize_url(authorize_url, client_id, redirect_uri, scope, state, extra_params)
+    except SmtpSendError as exc:
+        return JSONResponse({"error": "bad_authorize_url", "message": exc.message}, status_code=400)
+    return {"authorize_url": url}
+
+
+@router.post("/oauth/save-refresh-token")
+async def oauth_save_refresh_token(request: Request, sess: dict = Depends(require_api_auth)):
+    """把授权助手拿到的 refresh_token 加密保存到当前 SMTP 配置（auth_method=oauth2）。"""
+    require_csrf(request, sess)
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "bad_request", "message": "请求体必须为 JSON"}, status_code=400)
+    refresh_token = (body.get("refresh_token") or "").strip()
+    if not refresh_token:
+        return JSONResponse({"error": "missing_refresh_token", "message": "缺少 refresh_token"}, status_code=400)
+
+    db = request.app.state.db
+    crypto = get_crypto(request)
+    row = db.one("SELECT * FROM smtp_configs WHERE enabled=1 ORDER BY updated_at DESC LIMIT 1")
+    if row is None:
+        row = db.one("SELECT * FROM smtp_configs ORDER BY id ASC LIMIT 1")
+    if row is None:
+        return JSONResponse({"error": "no_smtp_config", "message": "请先在“通知设置”保存一份 SMTP 配置"}, status_code=400)
+
+    client_id = (body.get("oauth_client_id") or body.get("client_id") or "").strip()
+    token_url = (body.get("oauth_token_url") or body.get("token_url") or "").strip()
+    if not token_url:
+        token_url = infer_token_url(row["host"])
+    now = iso()
+    with db.session() as conn:
+        conn.execute(
+            "UPDATE smtp_configs SET auth_method='oauth2', oauth_refresh_token_enc=?, "
+            "oauth_client_id=COALESCE(NULLIF(?, ''), oauth_client_id), "
+            "oauth_token_url=COALESCE(NULLIF(?, ''), oauth_token_url), updated_at=? WHERE id=?",
+            (crypto.encrypt(refresh_token), client_id, token_url, now, row["id"]),
+        )
+    return {"ok": True}
 
 
 @router.get("/logs")

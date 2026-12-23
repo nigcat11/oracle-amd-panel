@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block page %}oauth_helper{% endblock %}
+{% block title %}OAuth2 授权助手 · Oracle AMD 面板{% endblock %}
+{% block content %}
+<h1>🔑 OAuth2 授权助手</h1>
+<p class="muted">用你已有的 OAuth Client ID / Client Secret 在浏览器里走一次授权码流程，直接获取 refresh_token / access_token，再保存到“通知设置”。</p>
+
+<div class="warnbox">
+  <b>重要：</b><code>redirect_uri</code> 必须与你在服务商后台（Azure 应用注册 / Google Cloud OAuth 客户端）登记的<b>回调地址完全一致</b>；服务商要求回调必须是 <b>HTTPS</b>（localhost 除外）。用本面板预览域名时，请先把该 <code>.../notifications/oauth/callback</code> 地址登记到应用里。
+</div>
+<div class="warnbox">
+  <b>安全：</b><code>client_secret</code> 只在服务端换取 token 时使用，不会回显、不写入日志、不进入前端存储。获取到的 <code>refresh_token</code> 请及时复制保存到“通知设置”里。
+</div>
+
+<section class="card">
+  <h2>授权参数</h2>
+  <form id="oauth-form" class="grid">
+    <label>服务商
+      <select name="provider" id="oauth-provider">
+        <option value="outlook" selected>Outlook / Office365</option>
+        <option value="gmail">Gmail</option>
+        <option value="custom">自定义</option>
+      </select>
+    </label>
+    <label>OAuth Client ID <input name="client_id" id="oauth-client-id" placeholder="...apps.googleusercontent.com / Azure Application (client) ID"></label>
+    <label>OAuth Client Secret <input name="client_secret" id="oauth-client-secret" type="password" placeholder="仅供服务端换取 token，不回显"></label>
+    <label class="full">回调地址 redirect_uri <input name="redirect_uri" id="oauth-redirect-uri" placeholder="https://your-domain/notifications/oauth/callback"></label>
+    <label class="full">授权范围 scope <input name="scope" id="oauth-scope"></label>
+    <label class="full">授权端点 authorize_url <input name="authorize_url" id="oauth-authorize-url"></label>
+    <label class="full">Token 端点 token_url <input name="token_url" id="oauth-token-url"></label>
+    <div class="full actions">
+      <button type="submit" class="primary" id="oauth-start">开始授权</button>
+      <a class="btn-link secondary" href="/notifications">返回通知设置</a>
+    </div>
+    <div id="oauth-msg" class="msg full"></div>
+  </form>
+</section>
+{% endblock %}

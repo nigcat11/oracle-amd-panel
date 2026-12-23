@@ -124,6 +124,20 @@ Token 端点与建议 scope：
 
 > **POP3/IMAP 仅用于收件，不能用于发送通知**；本面板仅增强 SMTP 发送能力，不引入 POP3/IMAP。
 
+### 6.2 OAuth2 授权助手（浏览器获取 refresh_token）
+
+在“通知设置”页点击“🔑 用浏览器授权获取 Token”进入 `/notifications/oauth`：
+
+1. 先到服务商后台登记**回调地址**（必须与页面中的 `redirect_uri` 完全一致，且为 **HTTPS**，localhost 除外）：
+   - **Azure（Outlook/Office365）**：应用注册 → 身份验证 → 添加平台“Web” → 重定向 URI 填 `https://<你的域名>/notifications/oauth/callback`；委派权限授予 `SMTP.Send`，并勾选 `offline_access`。
+   - **Google（Gmail）**：Google Cloud Console → OAuth 客户端（Web 应用）→ 已获授权的重定向 URI 填 `https://<你的域名>/notifications/oauth/callback`；启用 Gmail API。
+2. 在助手页选择服务商、填 OAuth Client ID / Client Secret；`redirect_uri` 默认已填为当前站点 + `/notifications/oauth/callback`。
+3. 点“开始授权”，浏览器跳转服务商同意页；同意后回跳结果页，展示 `access_token` / `refresh_token` / `expires_in` / `scope` / `token_type`，可一键复制。
+4. Gmail 需附加 `access_type=offline&prompt=consent` 才会返回 refresh_token（助手已自动附加）；Outlook 需 `offline_access`。
+5. 点“把此 refresh_token 保存到当前 SMTP 配置（OAuth2）”，会加密写入启用的 SMTP 配置；也可手动复制到“通知设置”。
+
+> 安全：`client_secret` 仅在服务端换取 token 时使用，不进入返回浏览器的授权 URL、不回显、不写入日志；`state` 为一次性、约 15 分钟有效并绑定当前登录会话，回调时校验；授权失败结果页会区分 `state / token / param / provider` 等阶段。
+
 ## 7. 通知测试、发送记录与排查
 
 - “通知设置”页可保存 SMTP 配置并**发送测试邮件**；返回 `{ok, stage, message}`，`stage` 区分 `token/connect/auth/from/to/send`（`token` 表示 OAuth2 换取 access_token 失败）。
