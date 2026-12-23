@@ -10,32 +10,47 @@
   <h2>SMTP 配置</h2>
   <form id="smtp-form" class="grid">
     <label>配置名称 <input name="name" value="default"></label>
-    <label>SMTP 主机 <input name="host" placeholder="smtp.qq.com"></label>
-    <label>端口 <input name="port" type="number" value="465"></label>
-    <label>加密方式
-      <select name="encryption">
-        <option value="ssl">SSL/TLS</option>
-        <option value="starttls">STARTTLS</option>
-        <option value="none">无</option>
+    <label>发送方式
+      <select name="delivery_method" id="smtp-delivery-method">
+        <option value="smtp" selected>SMTP</option>
+        <option value="graph">Microsoft Graph（Outlook/Office365 推荐）</option>
       </select>
     </label>
-    <label>用户名 <input name="username"></label>
-    <label>认证方式
-      <select name="auth_method" id="smtp-auth-method">
-        <option value="password" selected>密码 / 应用专用密码（basic）</option>
-        <option value="oauth2">OAuth2 (XOAUTH2)</option>
-      </select>
-    </label>
-    <div class="full warnbox">说明：Gmail 需应用专用密码或 OAuth2；Outlook/Office365 基础认证已关闭，建议 OAuth2；QQ/163 用授权码。端口建议 465(SSL)/587(STARTTLS)，25 常被封。POP3/IMAP 仅收件、不能用于发送。</div>
-    <div id="smtp-basic" class="full">
-      <label>密码 / 授权码 <input name="password" type="password" placeholder="留空表示不修改"></label>
+
+    <div id="smtp-graph-note" class="full warnbox hidden">
+      Microsoft Graph 使用<b>委派权限 <code>Mail.Send</code></b>，需到 <a href="/notifications/oauth">🔑 用浏览器授权获取 Token</a> 页选择 <b>Microsoft Graph</b> 授权拿 refresh_token；发送走 <code>https://graph.microsoft.com/v1.0/me/sendMail</code>，<b>无需开启 SMTP AUTH</b>。发件人填写已授权的邮箱账号。
     </div>
+
+    <div id="smtp-smtp-fields" class="full grid">
+      <label>SMTP 主机 <input name="host" placeholder="smtp.qq.com"></label>
+      <label>端口 <input name="port" type="number" value="465"></label>
+      <label>加密方式
+        <select name="encryption">
+          <option value="ssl">SSL/TLS</option>
+          <option value="starttls">STARTTLS</option>
+          <option value="none">无</option>
+        </select>
+      </label>
+      <label>用户名 <input name="username"></label>
+      <label>认证方式
+        <select name="auth_method" id="smtp-auth-method">
+          <option value="password" selected>密码 / 应用专用密码（basic）</option>
+          <option value="oauth2">OAuth2 (XOAUTH2)</option>
+        </select>
+      </label>
+      <div class="full warnbox">说明：Gmail 需应用专用密码或 OAuth2；Outlook/Office365 基础认证已关闭，建议 OAuth2 或改用 Microsoft Graph；QQ/163 用授权码。端口建议 465(SSL)/587(STARTTLS)，25 常被封。POP3/IMAP 仅收件、不能用于发送。</div>
+      <div id="smtp-basic" class="full">
+        <label>密码 / 授权码 <input name="password" type="password" placeholder="留空表示不修改"></label>
+      </div>
+    </div>
+
     <div id="smtp-oauth" class="full hidden">
-      <label>OAuth Client ID <input name="oauth_client_id" placeholder="...apps.googleusercontent.com"></label>
+      <label>OAuth Client ID <input name="oauth_client_id" placeholder="...apps.googleusercontent.com / Azure Application (client) ID"></label>
       <label>OAuth Client Secret <input name="oauth_client_secret" type="password" placeholder="留空表示不修改"></label>
       <label>Refresh Token <input name="oauth_refresh_token" type="password" placeholder="留空表示不修改"></label>
-      <label>Token URL（可选，留空按主机推断） <input name="oauth_token_url" placeholder="Gmail: https://oauth2.googleapis.com/token；Outlook: https://login.microsoftonline.com/common/oauth2/v2.0/token"></label>
+      <label>Token URL（可选，留空按发送方式推断） <input name="oauth_token_url" placeholder="Outlook/Graph: https://login.microsoftonline.com/common/oauth2/v2.0/token；Gmail: https://oauth2.googleapis.com/token"></label>
     </div>
+
     <label>发件人 <input name="from_addr" placeholder="you@example.com"></label>
     <label>收件人（逗号分隔） <input name="to_addrs" placeholder="a@example.com,b@example.com"></label>
     <label class="inline full"><input type="checkbox" name="enabled" checked> 启用此配置</label>

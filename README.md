@@ -138,6 +138,14 @@ Token 端点与建议 scope：
 
 > 安全：`client_secret` 仅在服务端换取 token 时使用，不进入返回浏览器的授权 URL、不回显、不写入日志；`state` 为一次性、约 15 分钟有效并绑定当前登录会话，回调时校验；授权失败结果页会区分 `state / token / param / provider` 等阶段。
 
+### 6.3 Microsoft Graph 发信（推荐 Outlook/Office365）
+
+- 在 Azure 应用注册中为应用添加 **委派权限 `Mail.Send`**（并勾选 `offline_access`）。
+- 到“🔑 用浏览器授权获取 Token”页把服务商选为 **Microsoft Graph（Outlook/Office365 推荐）**，授权后获取 `refresh_token`。
+- 在“通知设置”把 **发送方式 = Microsoft Graph（Outlook/Office365 推荐）**，填写 OAuth Client ID / Client Secret / Refresh Token / Token URL（默认 `https://login.microsoftonline.com/common/oauth2/v2.0/token`）、发件人（授权邮箱账号）、收件人。
+- Graph 通过 `POST https://graph.microsoft.com/v1.0/me/sendMail` 发信；换取 token 时 scope 使用 `https://graph.microsoft.com/.default`；采用**委派**方式（由已授权的用户邮箱发信），**无需开启 SMTP AUTH**。
+- 与 SMTP/XOAUTH2 的区别：SMTP+XOAUTH2 走 `smtp.office365.com` 且要求开启 SMTP AUTH；Graph 走 HTTPS API，仅需委派 `Mail.Send`，更适合 Outlook/Office365。
+
 ## 7. 通知测试、发送记录与排查
 
 - “通知设置”页可保存 SMTP 配置并**发送测试邮件**；返回 `{ok, stage, message}`，`stage` 区分 `token/connect/auth/from/to/send`（`token` 表示 OAuth2 换取 access_token 失败）。
@@ -263,5 +271,6 @@ OCI 的 “API Token” 实际是 **API 签名密钥**（User OCID + Fingerprint
 - 公网 IP：仅通过 `assign_public_ip=True` 获取 ephemeral IP，代码中不存在 reserved / 保留公网 IP 创建调用。
 - 实例规格：AMD 使用 `VM.Standard.E2.1.Micro`（不传 shape_config）；ARM 使用 `VM.Standard.A1.Flex` 并通过 `LaunchInstanceShapeConfigDetails(ocpus=..., memory_in_gbs=...)` 传入弹性规格。`tasks` 表新增 `instance_type / shape / ocpus / memory_gb / vpus_per_gb` 列，旧库启动时自动 `ALTER TABLE` 迁移（默认回填为 AMD / 10）。
 - XOAUTH2 认证串：`build_xoauth2_string()` 返回 base64 的 **ASCII str**（`smtplib.auth` 会自行 `.encode('ascii')`）；不要返回 bytes，否则报 `'bytes' object has no attribute 'encode'`。
+- Microsoft Graph 发信：`GraphSender` 用 refresh_token 换 token（scope `https://graph.microsoft.com/.default`）后 POST `https://graph.microsoft.com/v1.0/me/sendMail`（JSON，`saveToSentItems=true`，不设置 from）；`smtp_configs` 新增 `delivery_method`（smtp|graph，默认 smtp），`Notifier.process_pending` 按该值选择 GraphSender 或 SmtpSender。
 - 防绕过：所有创建请求在后端实时复核免费额度；请求若携带禁用字段一律 400 拒绝（清单集中维护于 `app/forbidden.py`）。
 - `.env` 仅含系统级配置；OCI 凭据与 SMTP 密码全部由前端录入并加密入库。

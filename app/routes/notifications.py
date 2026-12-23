@@ -2,7 +2,9 @@
 from fastapi import APIRouter, Request, Depends
 from fastapi.responses import JSONResponse
 
-from ..notifier import SmtpSender, SmtpSendError, build_message, build_authorize_url
+from ..notifier import (
+    SmtpSender, GraphSender, SmtpSendError, build_message, build_authorize_url,
+)
 from ..oauth_state import create_state
 from ..deps import require_api_auth, require_csrf, get_crypto
 from ..db import iso
@@ -22,6 +24,11 @@ PROVIDER_DEFAULTS = {
         "authorize_url": "https://accounts.google.com/o/oauth2/v2/auth",
         "token_url": GMAIL_TOKEN_URL,
         "scope": "https://mail.google.com/",
+    },
+    "graph": {
+        "authorize_url": "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+        "token_url": OUTLOOK_TOKEN_URL,
+        "scope": "https://graph.microsoft.com/Mail.Send offline_access",
     },
     "custom": {},
 }
@@ -48,7 +55,20 @@ def infer_token_url(host: str) -> str:
 
 
 def _config_from_body(body, crypto, existing=None):
+    delivery_method = (body.get("delivery_method") or "smtp").strip().lower()
+    if delivery_method not in ("smtp", "graph"):
+        delivery_method = "smtp"
     host = (body.get("host") or "").strip()
+    port_raw = body.get("port")
+    encryption = (body.get("encryption") or "").strip().lower()
+    if delivery_method == "graph":
+        host = host or "graph.microsoft.com"
+        port = int(port_raw or 443)
+        encryption = encryption or "none"
+    else:
+        port = int(port_raw or 587)
+        encryption = encryption or "starttls"
+
     auth_method = (body.get("auth_method") or "password").strip().lower()
     if auth_method not in ("password", "oauth2"):
         auth_method = "password"
@@ -66,15 +86,18 @@ def _config_from_body(body, crypto, existing=None):
     client_id = (body.get("oauth_client_id") or "").strip()
     if not client_id and existing is not None:
         client_id = _row_get(existing, "oauth_client_id", "") or ""
-    token_url = (body.get("oauth_token_url") or "").strip() or infer_token_url(host)
+    token_url = (body.get("oauth_token_url") or "").strip()
+    if not token_url:
+        token_url = OUTLOOK_TOKEN_URL if delivery_method == "graph" else infer_token_url(host)
     if not token_url and existing is not None:
         token_url = _row_get(existing, "oauth_token_url", "") or ""
 
     return {
         "name": (body.get("name") or "default").strip() or "default",
+        "delivery_method": delivery_method,
         "host": host,
-        "port": int(body.get("port") or 587),
-        "encryption": (body.get("encryption") or "starttls").strip().lower(),
+        "port": port,
+        "encryption": encryption,
         "username": (body.get("username") or "").strip(),
         "password_enc": password_enc,
         "auth_method": auth_method,
@@ -97,15 +120,26 @@ async def save_smtp(request: Request, sess: dict = Depends(require_api_auth)):
         body = await request.json()
     except Exception:
         return JSONResponse({"error": "bad_request", "message": "请求体必须为 JSON"}, status_code=400)
-    for field in ("host", "from_addr", "to_addrs"):
-        if not (body.get(field) or "").strip():
-            return JSONResponse({"error": "missing_field", "message": "缺少字段：{}".format(field)},
-                                status_code=400)
-
     existing = db.one("SELECT * FROM smtp_configs WHERE name=?", ((body.get("name") or "default").strip(),))
     cfg = _config_from_body(body, crypto, existing)
 
-    if cfg["auth_method"] == "password":
+    if not cfg["from_addr"]:
+        return JSONResponse({"error": "missing_field", "message": "缺少字段：from_addr"}, status_code=400)
+    if not cfg["to_addrs"]:
+        return JSONResponse({"error": "missing_field", "message": "缺少字段：to_addrs"}, status_code=400)
+    if cfg["delivery_method"] == "smtp" and not cfg["host"]:
+        return JSONResponse({"error": "missing_field", "message": "缺少字段：host"}, status_code=400)
+
+    if cfg["delivery_method"] == "graph":
+        if not cfg["oauth_client_id"]:
+            return JSONResponse({"error": "missing_oauth_client_id", "message": "Graph 需要填写 OAuth Client ID"}, status_code=400)
+        if not cfg["oauth_client_secret_enc"]:
+            return JSONResponse({"error": "missing_oauth_client_secret", "message": "Graph 需要填写 OAuth Client Secret"}, status_code=400)
+        if not cfg["oauth_refresh_token_enc"]:
+            return JSONResponse({"error": "missing_oauth_refresh_token", "message": "Graph 需要填写 Refresh Token（可在授权助手用 Microsoft Graph 获取）"}, status_code=400)
+        if not cfg["oauth_token_url"]:
+            return JSONResponse({"error": "missing_oauth_token_url", "message": "Graph 需要 Token URL"}, status_code=400)
+    elif cfg["auth_method"] == "password":
         if not cfg["password_enc"]:
             return JSONResponse({"error": "missing_password", "message": "首次配置必须填写 SMTP 密码"}, status_code=400)
     else:
@@ -126,8 +160,8 @@ async def save_smtp(request: Request, sess: dict = Depends(require_api_auth)):
         conn.execute(
             "INSERT INTO smtp_configs(name,host,port,encryption,username,password_enc,from_addr,"
             "to_addrs,enabled,auth_method,oauth_client_id,oauth_client_secret_enc,"
-            "oauth_refresh_token_enc,oauth_token_url,updated_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+            "oauth_refresh_token_enc,oauth_token_url,delivery_method,updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(name) DO UPDATE SET host=excluded.host, port=excluded.port, "
             "encryption=excluded.encryption, username=excluded.username, "
             "password_enc=excluded.password_enc, from_addr=excluded.from_addr, "
@@ -135,11 +169,12 @@ async def save_smtp(request: Request, sess: dict = Depends(require_api_auth)):
             "oauth_client_id=excluded.oauth_client_id, "
             "oauth_client_secret_enc=excluded.oauth_client_secret_enc, "
             "oauth_refresh_token_enc=excluded.oauth_refresh_token_enc, "
-            "oauth_token_url=excluded.oauth_token_url, updated_at=excluded.updated_at",
+            "oauth_token_url=excluded.oauth_token_url, delivery_method=excluded.delivery_method, "
+            "updated_at=excluded.updated_at",
             (cfg["name"], cfg["host"], cfg["port"], cfg["encryption"], cfg["username"],
              cfg["password_enc"], cfg["from_addr"], cfg["to_addrs"], cfg["enabled"],
              cfg["auth_method"], cfg["oauth_client_id"], cfg["oauth_client_secret_enc"],
-             cfg["oauth_refresh_token_enc"], cfg["oauth_token_url"], now),
+             cfg["oauth_refresh_token_enc"], cfg["oauth_token_url"], cfg["delivery_method"], now),
         )
     return {"ok": True}
 
@@ -155,6 +190,7 @@ def get_smtp(request: Request):
             "encryption": r["encryption"], "username": r["username"], "from_addr": r["from_addr"],
             "to_addrs": r["to_addrs"], "enabled": bool(r["enabled"]),
             "last_result": r["last_result"], "last_error": r["last_error"],
+            "delivery_method": _row_get(r, "delivery_method", "smtp"),
             "auth_method": _row_get(r, "auth_method", "password"),
             "oauth_client_id": _row_get(r, "oauth_client_id", ""),
             "oauth_token_url": _row_get(r, "oauth_token_url", ""),
@@ -177,14 +213,26 @@ async def test_smtp(request: Request, sess: dict = Depends(require_api_auth)):
     cfg = _config_from_body(body, crypto, existing)
     to_addrs = [a.strip() for a in (cfg["to_addrs"] or "").split(",") if a.strip()]
 
-    if cfg["auth_method"] == "oauth2":
+    client_secret = body.get("oauth_client_secret") or (
+        crypto.decrypt(_row_get(existing, "oauth_client_secret_enc", ""))
+        if existing is not None and _row_get(existing, "oauth_client_secret_enc", "") else "")
+    refresh_token = body.get("oauth_refresh_token") or (
+        crypto.decrypt(_row_get(existing, "oauth_refresh_token_enc", ""))
+        if existing is not None and _row_get(existing, "oauth_refresh_token_enc", "") else "")
+
+    if cfg["delivery_method"] == "graph":
+        if not (cfg["oauth_client_id"] and client_secret and refresh_token and cfg["oauth_token_url"]):
+            return {"ok": False, "stage": "config",
+                    "message": "Graph 配置不完整：需要 Client ID、Client Secret、Refresh Token 与 Token URL"}
+        send_cfg = {
+            "from_addr": cfg["from_addr"], "to_addrs": to_addrs,
+            "oauth_client_id": cfg["oauth_client_id"], "oauth_client_secret": client_secret,
+            "oauth_refresh_token": refresh_token, "oauth_token_url": cfg["oauth_token_url"],
+        }
+        sender = GraphSender()
+        test_subject = "[OCI 面板] Graph 测试邮件"
+    elif cfg["auth_method"] == "oauth2":
         client_id = cfg["oauth_client_id"]
-        client_secret = body.get("oauth_client_secret") or (
-            crypto.decrypt(_row_get(existing, "oauth_client_secret_enc", ""))
-            if existing is not None and _row_get(existing, "oauth_client_secret_enc", "") else "")
-        refresh_token = body.get("oauth_refresh_token") or (
-            crypto.decrypt(_row_get(existing, "oauth_refresh_token_enc", ""))
-            if existing is not None and _row_get(existing, "oauth_refresh_token_enc", "") else "")
         token_url = cfg["oauth_token_url"]
         if not (client_id and client_secret and refresh_token and token_url):
             return {"ok": False, "stage": "config",
@@ -196,6 +244,8 @@ async def test_smtp(request: Request, sess: dict = Depends(require_api_auth)):
             "oauth_client_secret": client_secret, "oauth_refresh_token": refresh_token,
             "oauth_token_url": token_url,
         }
+        sender = SmtpSender()
+        test_subject = "[OCI 面板] SMTP 测试邮件"
     else:
         if body.get("password"):
             password = body["password"]
@@ -208,13 +258,15 @@ async def test_smtp(request: Request, sess: dict = Depends(require_api_auth)):
             "username": cfg["username"], "password": password, "from_addr": cfg["from_addr"],
             "to_addrs": to_addrs, "auth_method": "password",
         }
+        sender = SmtpSender()
+        test_subject = "[OCI 面板] SMTP 测试邮件"
 
     subject, text, html = build_message("task_created", {
         "task_id": 0, "display_name": "测试邮件", "instance_ocid": "（测试）",
         "profile": "test", "availability_domain": "AD-1", "image_id": "（测试）", "boot_volume_gb": 50,
     })
     try:
-        SmtpSender().send(send_cfg, "[OCI 面板] SMTP 测试邮件", text, html)
+        sender.send(send_cfg, test_subject, text, html)
         return {"ok": True, "stage": "sent", "message": "测试邮件发送成功"}
     except SmtpSendError as exc:
         return {"ok": False, "stage": exc.stage, "message": exc.message}
@@ -290,17 +342,26 @@ async def oauth_save_refresh_token(request: Request, sess: dict = Depends(requir
         return JSONResponse({"error": "no_smtp_config", "message": "请先在“通知设置”保存一份 SMTP 配置"}, status_code=400)
 
     client_id = (body.get("oauth_client_id") or body.get("client_id") or "").strip()
+    delivery_method = (body.get("delivery_method") or "").strip().lower()
     token_url = (body.get("oauth_token_url") or body.get("token_url") or "").strip()
     if not token_url:
-        token_url = infer_token_url(row["host"])
+        token_url = OUTLOOK_TOKEN_URL if delivery_method == "graph" else infer_token_url(row["host"])
     now = iso()
     with db.session() as conn:
-        conn.execute(
-            "UPDATE smtp_configs SET auth_method='oauth2', oauth_refresh_token_enc=?, "
-            "oauth_client_id=COALESCE(NULLIF(?, ''), oauth_client_id), "
-            "oauth_token_url=COALESCE(NULLIF(?, ''), oauth_token_url), updated_at=? WHERE id=?",
-            (crypto.encrypt(refresh_token), client_id, token_url, now, row["id"]),
-        )
+        if delivery_method == "graph":
+            conn.execute(
+                "UPDATE smtp_configs SET delivery_method='graph', auth_method='oauth2', "
+                "oauth_refresh_token_enc=?, oauth_client_id=COALESCE(NULLIF(?, ''), oauth_client_id), "
+                "oauth_token_url=COALESCE(NULLIF(?, ''), oauth_token_url), updated_at=? WHERE id=?",
+                (crypto.encrypt(refresh_token), client_id, token_url, now, row["id"]),
+            )
+        else:
+            conn.execute(
+                "UPDATE smtp_configs SET auth_method='oauth2', oauth_refresh_token_enc=?, "
+                "oauth_client_id=COALESCE(NULLIF(?, ''), oauth_client_id), "
+                "oauth_token_url=COALESCE(NULLIF(?, ''), oauth_token_url), updated_at=? WHERE id=?",
+                (crypto.encrypt(refresh_token), client_id, token_url, now, row["id"]),
+            )
     return {"ok": True}
 
 

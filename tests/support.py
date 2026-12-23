@@ -144,13 +144,14 @@ def insert_task(db, profile_id, state="pending", **overrides):
         return cur.lastrowid
 
 
-def insert_smtp(db, crypto, password="smtp-secret", enabled=1, name="default"):
+def insert_smtp(db, crypto, password="smtp-secret", enabled=1, name="default",
+                delivery_method="smtp", host="smtp.example.com"):
     with db.session() as conn:
         conn.execute(
             "INSERT INTO smtp_configs(name,host,port,encryption,username,password_enc,from_addr,"
-            "to_addrs,enabled,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
-            (name, "smtp.example.com", 465, "ssl", "user@example.com", crypto.encrypt(password),
-             "from@example.com", "to@example.com", enabled, iso()),
+            "to_addrs,enabled,delivery_method,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            (name, host, 465, "ssl", "user@example.com", crypto.encrypt(password),
+             "from@example.com", "to@example.com", enabled, delivery_method, iso()),
         )
 
 

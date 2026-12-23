@@ -526,19 +526,36 @@
     const authSel = document.getElementById("smtp-auth-method");
     const basicBox = document.getElementById("smtp-basic");
     const oauthBox = document.getElementById("smtp-oauth");
+    const deliverySel = document.getElementById("smtp-delivery-method");
+    const smtpFields = document.getElementById("smtp-smtp-fields");
+    const graphNote = document.getElementById("smtp-graph-note");
+    const tokenUrlInput = form.querySelector('input[name="oauth_token_url"]');
 
     function syncAuth() {
-      const oauth = authSel && authSel.value === "oauth2";
+      const graph = deliverySel && deliverySel.value === "graph";
+      const oauth = graph || (authSel && authSel.value === "oauth2");
       if (basicBox) basicBox.classList.toggle("hidden", oauth);
       if (oauthBox) oauthBox.classList.toggle("hidden", !oauth);
     }
+
+    function syncDelivery() {
+      const graph = deliverySel && deliverySel.value === "graph";
+      if (smtpFields) smtpFields.classList.toggle("hidden", graph);
+      if (graphNote) graphNote.classList.toggle("hidden", !graph);
+      if (graph && tokenUrlInput && !tokenUrlInput.value) {
+        tokenUrlInput.value = "https://login.microsoftonline.com/common/oauth2/v2.0/token";
+      }
+      syncAuth();
+    }
     if (authSel) authSel.addEventListener("change", syncAuth);
-    syncAuth();
+    if (deliverySel) deliverySel.addEventListener("change", syncDelivery);
+    syncDelivery();
 
     function payloadFromForm() {
       const data = new FormData(form);
       return {
         name: data.get("name") || "default",
+        delivery_method: data.get("delivery_method") || "smtp",
         host: data.get("host"),
         port: Number(data.get("port") || 587),
         encryption: data.get("encryption"),
@@ -600,6 +617,11 @@
         authorize_url: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
         token_url: "https://login.microsoftonline.com/common/oauth2/v2.0/token",
         scope: "https://outlook.office.com/SMTP.Send offline_access",
+      },
+      graph: {
+        authorize_url: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+        token_url: "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+        scope: "https://graph.microsoft.com/Mail.Send offline_access",
       },
       gmail: {
         authorize_url: "https://accounts.google.com/o/oauth2/v2/auth",
@@ -668,11 +690,13 @@
     if (saveBtn) {
       saveBtn.addEventListener("click", async function () {
         setMsg(msgEl, "正在保存 refresh_token…", null);
+        const provider = saveBtn.getAttribute("data-provider") || "";
         const payload = {
           refresh_token: saveBtn.getAttribute("data-refresh-token"),
-          provider: saveBtn.getAttribute("data-provider"),
+          provider: provider,
           oauth_client_id: saveBtn.getAttribute("data-client-id"),
           oauth_token_url: saveBtn.getAttribute("data-token-url"),
+          delivery_method: provider === "graph" ? "graph" : undefined,
         };
         const r = await api("/api/notifications/oauth/save-refresh-token", {
           method: "POST", body: JSON.stringify(payload),

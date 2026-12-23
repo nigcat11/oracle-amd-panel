@@ -101,6 +101,7 @@ CREATE TABLE IF NOT EXISTS smtp_configs (
   encryption TEXT NOT NULL,
   username TEXT NOT NULL,
   password_enc TEXT NOT NULL,
+  delivery_method TEXT NOT NULL DEFAULT 'smtp',
   auth_method TEXT NOT NULL DEFAULT 'password',
   oauth_client_id TEXT,
   oauth_client_secret_enc TEXT,
@@ -153,6 +154,7 @@ def _migrate_tasks(conn) -> None:
 
 # 旧库平滑升级：smtp_configs 表缺失列及对应 DDL（幂等）
 SMTP_COLUMN_MIGRATIONS = {
+    "delivery_method": "TEXT NOT NULL DEFAULT 'smtp'",
     "auth_method": "TEXT NOT NULL DEFAULT 'password'",
     "oauth_client_id": "TEXT",
     "oauth_client_secret_enc": "TEXT",

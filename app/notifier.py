@@ -37,16 +37,24 @@ def build_xoauth2_string(username: str, access_token: str) -> str:
     return base64.b64encode(raw.encode("utf-8")).decode("ascii")
 
 
-def get_oauth_access_token(token_url: str, client_id: str, client_secret: str, refresh_token: str) -> str:
-    """用 refresh_token 换取 OAuth2 access_token（仅标准库 urllib，无额外依赖）。"""
+def get_oauth_access_token(token_url: str, client_id: str, client_secret: str,
+                           refresh_token: str, scope: str = None) -> str:
+    """用 refresh_token 换取 OAuth2 access_token（仅标准库 urllib，无额外依赖）。
+
+    scope 非空时加入 POST 表单（用于 Microsoft Graph 等需要指定 scope 的场景）；
+    默认 None 时保持原有 SMTP / XOAUTH2 行为不变。
+    """
     if not token_url:
         raise SmtpSendError("token", "缺少 OAuth2 Token URL")
-    data = urllib.parse.urlencode({
+    form = {
         "grant_type": "refresh_token",
         "client_id": client_id or "",
         "client_secret": client_secret or "",
         "refresh_token": refresh_token or "",
-    }).encode("utf-8")
+    }
+    if scope:
+        form["scope"] = scope
+    data = urllib.parse.urlencode(form).encode("utf-8")
     request = urllib.request.Request(
         token_url,
         data=data,
@@ -250,6 +258,60 @@ class SmtpSender:
                 pass
 
 
+GRAPH_SENDMAIL_URL = "https://graph.microsoft.com/v1.0/me/sendMail"
+GRAPH_TOKEN_SCOPE = "https://graph.microsoft.com/.default"
+
+
+class GraphSender:
+    """通过 Microsoft Graph（委派 Mail.Send）发送邮件，仅用标准库 urllib。"""
+
+    def send(self, config: dict, subject: str, text: str, html: str):
+        access_token = get_oauth_access_token(
+            config.get("oauth_token_url"),
+            config.get("oauth_client_id"),
+            config.get("oauth_client_secret"),
+            config.get("oauth_refresh_token"),
+            scope=GRAPH_TOKEN_SCOPE,
+        )
+        to_addrs = config.get("to_addrs") or []
+        message = {
+            "message": {
+                "subject": subject,
+                "body": {"contentType": "HTML", "content": html},
+                "toRecipients": [{"emailAddress": {"address": addr}} for addr in to_addrs],
+            },
+            "saveToSentItems": True,
+        }
+        data = json.dumps(message).encode("utf-8")
+        request = urllib.request.Request(
+            GRAPH_SENDMAIL_URL,
+            data=data,
+            headers={
+                "Authorization": "Bearer " + (access_token or ""),
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=20) as response:
+                response.read()
+        except urllib.error.HTTPError as exc:
+            detail = ""
+            try:
+                detail = exc.read().decode("utf-8", errors="replace")[:300]
+            except Exception:  # noqa: BLE001
+                pass
+            if exc.code == 401:
+                raise SmtpSendError("auth", "Graph 认证失败(401)：token 无效或过期。{}".format(detail))
+            if exc.code == 403:
+                raise SmtpSendError("auth", "Graph 权限不足(403)：需要委派权限 Mail.Send。{}".format(detail))
+            raise SmtpSendError("send", "Graph 发送失败(HTTP {})：{}".format(exc.code, detail or exc))
+        except SmtpSendError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise SmtpSendError("send", "Graph 发送失败：{}".format(exc))
+
+
 class FakeSender:
     """测试用假发送器，不发起任何真实网络请求。"""
 
@@ -307,10 +369,11 @@ def _row_get(row, key, default=None):
 
 
 class Notifier:
-    def __init__(self, db, crypto, sender=None, max_retries: int = 3):
+    def __init__(self, db, crypto, sender=None, graph_sender=None, max_retries: int = 3):
         self.db = db
         self.crypto = crypto
         self.sender = sender or SmtpSender()
+        self.graph_sender = graph_sender or GraphSender()
         self.max_retries = max_retries
 
     def enqueue(self, task_id, event_type: str, payload: dict) -> str:
@@ -337,6 +400,7 @@ class Notifier:
         secret_enc = _row_get(row, "oauth_client_secret_enc", "")
         refresh_enc = _row_get(row, "oauth_refresh_token_enc", "")
         return {
+            "delivery_method": _row_get(row, "delivery_method", "smtp"),
             "host": row["host"],
             "port": row["port"],
             "encryption": row["encryption"],
@@ -367,8 +431,9 @@ class Notifier:
             import json
             payload = json.loads(ev["payload_json"])
             subject, text, html = build_message(ev["event_type"], payload)
+            sender = self.graph_sender if cfg.get("delivery_method") == "graph" else self.sender
             try:
-                self.sender.send(cfg, subject, text, html)
+                sender.send(cfg, subject, text, html)
                 with self.db.session() as conn:
                     conn.execute(
                         "UPDATE notification_events SET status='sent', sent_at=?, last_error=NULL "
