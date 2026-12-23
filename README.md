@@ -129,7 +129,7 @@ Token 端点与建议 scope：
 在“通知设置”页点击“🔑 用浏览器授权获取 Token”进入 `/notifications/oauth`：
 
 1. 先到服务商后台登记**回调地址**（必须与页面中的 `redirect_uri` 完全一致，且为 **HTTPS**，localhost 除外）：
-   - **Azure（Outlook/Office365）**：应用注册 → 身份验证 → 添加平台“Web” → 重定向 URI 填 `https://<你的域名>/notifications/oauth/callback`；委派权限授予 `SMTP.Send`，并勾选 `offline_access`。
+   - **Azure（Outlook/Office365）**：应用注册 → 身份验证 → 添加平台“Web” → 重定向 URI 填 `https://<你的域名>/notifications/oauth/callback`；API 权限为 **Office 365 Exchange Online** 添加**委派权限 `SMTP.Send`**（并勾选 `offline_access`），scope 用 `https://outlook.office.com/SMTP.Send offline_access`。此外该邮箱/租户必须**已开启 SMTP AUTH**，否则发送会报 `535 5.7.3 Authentication unsuccessful`，可用 Exchange 管理员执行 `Set-CasMailbox -Identity user@yourdomain -SmtpClientAuthenticationDisabled $false` 开启。注意 `SMTP.Send` 是**用户委派**权限（本页授权码流程用）；若做后台守护（client credentials、无用户登录）则需**应用权限 `SMTP.SendAsApp`** + 管理员同意 + Exchange 服务主体注册，二者不同，勿混用。
    - **Google（Gmail）**：Google Cloud Console → OAuth 客户端（Web 应用）→ 已获授权的重定向 URI 填 `https://<你的域名>/notifications/oauth/callback`；启用 Gmail API。
 2. 在助手页选择服务商、填 OAuth Client ID / Client Secret；`redirect_uri` 默认已填为当前站点 + `/notifications/oauth/callback`。
 3. 点“开始授权”，浏览器跳转服务商同意页；同意后回跳结果页，展示 `access_token` / `refresh_token` / `expires_in` / `scope` / `token_type`，可一键复制。

@@ -13,6 +13,15 @@
 </div>
 
 <section class="card">
+  <h2>Outlook / Office365 配置要点（务必先读）</h2>
+  <div class="warnbox">
+    <p><b>1. 委派权限 SMTP.Send：</b>Azure 应用注册 → API 权限：为 <b>Office 365 Exchange Online</b> 添加<b>委派权限 <code>SMTP.Send</code></b>（并勾选 <code>offline_access</code>）。scope 用 <code>https://outlook.office.com/SMTP.Send offline_access</code>（本页 Outlook 已默认填好）。</p>
+    <p><b>2. 必须开启 SMTP AUTH：</b>该邮箱/租户必须<b>已开启 SMTP AUTH</b>，否则发送会报 <code>535 5.7.3 Authentication unsuccessful</code>。开启命令（Exchange 管理员）：<code>Set-CasMailbox -Identity user@yourdomain -SmtpClientAuthenticationDisabled $false</code>。</p>
+    <p><b>3. 委派权限 vs 应用权限：</b>注意：<code>SMTP.Send</code> 是<b>用户委派</b>权限（本页授权码流程用）；若做后台守护（client credentials、无用户登录）则需<b>应用权限 <code>SMTP.SendAsApp</code></b> + 管理员同意 + Exchange 服务主体注册，二者不同，勿混用。</p>
+  </div>
+</section>
+
+<section class="card">
   <h2>授权参数</h2>
   <form id="oauth-form" class="grid">
     <label>服务商
