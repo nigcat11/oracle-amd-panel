@@ -124,11 +124,26 @@ def run_due_tasks(db, crypto, notifier=None, now=None) -> int:
                 ocpus=_task_val(task, "ocpus"),
                 memory_gb=_task_val(task, "memory_gb"),
                 vpus_per_gb=_task_val(task, "vpus_per_gb", oci_client.VPUS_DEFAULT),
+                ssh_public_key=_task_val(task, "ssh_public_key"),
+                assign_ipv6_ip=bool(_task_val(task, "assign_ipv6", 0)),
             )
             instance_ocid = resp.get("id") if isinstance(resp, dict) else getattr(resp, "id", None)
             if not instance_ocid:
                 raise RuntimeError("launch_instance 未返回实例 OCID")
             _mark_created(db, task["id"], instance_ocid, now_iso)
+            # best-effort 获取实例公网 IP；失败不影响任务成功（public_ip 留空）
+            try:
+                fetch_ip = getattr(client, "get_instance_public_ip", None)
+                if fetch_ip is not None:
+                    public_ip = fetch_ip(instance_ocid)
+                    if public_ip:
+                        with db.session() as conn:
+                            conn.execute(
+                                "UPDATE tasks SET public_ip=?, updated_at=? WHERE id=?",
+                                (public_ip, now_iso, task["id"]),
+                            )
+            except Exception:  # noqa: BLE001
+                pass
             if task["notify_on_success"]:
                 _enqueue(notifier, task["id"], "task_created", {
                     "task_id": task["id"],

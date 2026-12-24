@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS oci_profiles (
   region TEXT NOT NULL,
   home_region TEXT NOT NULL,
   pem_enc TEXT NOT NULL,
+  ssh_public_key TEXT,
   validation_status TEXT,
   last_validated_at TEXT,
   created_at TEXT NOT NULL
@@ -72,6 +73,9 @@ CREATE TABLE IF NOT EXISTS tasks (
   ocpus REAL,
   memory_gb REAL,
   vpus_per_gb INTEGER NOT NULL DEFAULT 10,
+  ssh_public_key TEXT,
+  assign_ipv6 INTEGER NOT NULL DEFAULT 0,
+  public_ip TEXT,
   state TEXT NOT NULL,
   instance_ocid TEXT,
   last_error TEXT,
@@ -142,6 +146,9 @@ TASK_COLUMN_MIGRATIONS = {
     "ocpus": "REAL",
     "memory_gb": "REAL",
     "vpus_per_gb": "INTEGER NOT NULL DEFAULT 10",
+    "ssh_public_key": "TEXT",
+    "assign_ipv6": "INTEGER NOT NULL DEFAULT 0",
+    "public_ip": "TEXT",
 }
 
 
@@ -150,6 +157,19 @@ def _migrate_tasks(conn) -> None:
     for column, ddl in TASK_COLUMN_MIGRATIONS.items():
         if column not in existing:
             conn.execute("ALTER TABLE tasks ADD COLUMN {} {}".format(column, ddl))
+
+
+# 旧库平滑升级：oci_profiles 表缺失列及对应 DDL（幂等）
+PROFILE_COLUMN_MIGRATIONS = {
+    "ssh_public_key": "TEXT",
+}
+
+
+def _migrate_profiles(conn) -> None:
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(oci_profiles)").fetchall()}
+    for column, ddl in PROFILE_COLUMN_MIGRATIONS.items():
+        if column not in existing:
+            conn.execute("ALTER TABLE oci_profiles ADD COLUMN {} {}".format(column, ddl))
 
 
 # 旧库平滑升级：smtp_configs 表缺失列及对应 DDL（幂等）
@@ -190,6 +210,7 @@ class Database:
         try:
             conn.executescript(SCHEMA)
             _migrate_tasks(conn)
+            _migrate_profiles(conn)
             _migrate_smtp(conn)
             conn.commit()
         finally:

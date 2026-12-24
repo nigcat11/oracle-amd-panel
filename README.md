@@ -255,6 +255,13 @@ OCI 的 “API Token” 实际是 **API 签名密钥**（User OCID + Fingerprint
 
 实现说明：本工具通过 OCI SDK 的 `InstanceSourceViaImageDetails.boot_volume_vpus_per_gb` 传入该值（字段名以实际安装的 `oci` 包为准，本仓库使用 `oci==2.167.3`）。后端对 `vpus_per_gb` 做白名单校验（仅允许 **10、20 或 30–120 的整数**），非法值（如 0、25、121、负数）一律拒绝创建；`tasks` 表新增 `vpus_per_gb INTEGER NOT NULL DEFAULT 10`，旧库启动时自动迁移并回填 10。
 
+## 16. SSH 公钥、一键生成密钥与 IPv6
+
+- **一键生成密钥对**：在“创建向导 → 步骤 4”的 SSH 公钥处点击「🔑 一键生成公钥私钥」，后端用 `cryptography` 生成 **ed25519** 密钥对：公钥自动填入公钥框，私钥以 `id_ed25519`（OpenSSH PEM）触发浏览器下载。**私钥仅返回一次、不落库、不写日志，丢失无法找回**。
+- **SSH 公钥注入原理**：创建实例时把公钥写入 `LaunchInstanceDetails.metadata = {"ssh_authorized_keys": <公钥>}`；Profile 可保存默认公钥（`oci_profiles.ssh_public_key`），向导未填写时回退使用。公钥需以 `ssh-rsa` / `ssh-ed25519` / `ecdsa-sha2-` 开头，否则拒绝创建。
+- **连接实例**：`ssh -i <你的私钥路径> opc@<公网IP>`（Oracle Linux / CentOS 用 `opc`；Ubuntu 用 `ubuntu`）。若暂时拿不到公网 IP，请到 OCI 控制台或任务详情查看；日志中会尽力回填 `tasks.public_ip`。
+- **IPv6（可选，默认关）**：勾选“分配 IPv6 公网地址”会把 `CreateVnicDetails.assign_ipv6_ip=True`。前置条件：先在 VCN 分配 IPv6 前缀、子网添加 IPv6 CIDR、公有子网路由 `::/0 → Internet Gateway`，否则 OCI 会拒绝。IPv6 地址免费、不占 200 GB 免费存储额度。
+
 ---
 
 ## 实现备注

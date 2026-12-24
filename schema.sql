@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS oci_profiles (
   region TEXT NOT NULL,
   home_region TEXT NOT NULL,
   pem_enc TEXT NOT NULL,
+  ssh_public_key TEXT,
   validation_status TEXT,
   last_validated_at TEXT,
   created_at TEXT NOT NULL
@@ -43,6 +44,9 @@ CREATE TABLE IF NOT EXISTS tasks (
   ocpus REAL,
   memory_gb REAL,
   vpus_per_gb INTEGER NOT NULL DEFAULT 10,
+  ssh_public_key TEXT,
+  assign_ipv6 INTEGER NOT NULL DEFAULT 0,
+  public_ip TEXT,
   state TEXT NOT NULL,
   instance_ocid TEXT,
   last_error TEXT,

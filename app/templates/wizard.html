@@ -76,9 +76,17 @@
   <h2>步骤 4：确认并提交</h2>
   <label>实例名称 <input id="w-name" value="free-instance-1"></label>
   <label>Subnet OCID <input id="w-subnet" placeholder="ocid1.subnet..."></label>
+  <label class="full">SSH 公钥（注入实例用于登录，必填）
+    <textarea id="w-ssh-pub" rows="3" placeholder="ssh-ed25519 AAAA... oci-panel"></textarea>
+  </label>
+  <div class="full actions">
+    <button type="button" id="w-ssh-keygen">🔑 一键生成公钥私钥</button>
+    <span id="w-ssh-msg" class="msg"></span>
+  </div>
   <label>重试间隔（秒） <input type="number" id="w-retry" value="60" min="60"></label>
   <label class="inline"><input type="checkbox" id="w-notify" checked> 成功后发送邮件通知</label>
   <label class="inline"><input type="checkbox" id="w-publicip" checked> 使用临时公网 IP（ephemeral），随实例终止自动释放；不会申请保留公网 IP（reserved，未绑定也计费）。</label>
+  <label class="inline"><input type="checkbox" id="w-ipv6"> 分配 IPv6 公网地址（需该子网已启用 IPv6；IPv6 免费，不占免费额度）</label>
   <div id="w-summary" class="kv"></div>
   <div class="actions"><button id="w-prev-4">上一步</button><button class="primary" id="w-submit">提交创建任务</button></div>
   <div class="msg" id="w-msg-4"></div>

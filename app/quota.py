@@ -45,6 +45,16 @@ class QuotaError(Exception):
         return payload
 
 
+def _profile_get(row, key, default=None):
+    try:
+        if key not in row.keys():
+            return default
+        value = row[key]
+    except Exception:  # noqa: BLE001
+        return default
+    return default if value is None else value
+
+
 def profile_to_creds(profile_row, crypto) -> dict:
     """把数据库 profile 行转换为客户端需要的明文凭据字典（PEM 解密后仅在内存）。"""
     return {
@@ -103,6 +113,16 @@ def validate_task_creation(profile_row, payload: dict, client) -> dict:
         raise QuotaError("profile_not_validated", "Profile 尚未通过 home region 校验，请先在凭据管理页重新校验")
 
     pid = profile_row["id"]
+
+    # 1.0 SSH 公钥：向导传入优先，否则回退 Profile 默认公钥
+    ssh_public_key = (payload.get("ssh_public_key") or "").strip()
+    if not ssh_public_key:
+        ssh_public_key = (_profile_get(profile_row, "ssh_public_key", "") or "").strip()
+    if not ssh_public_key:
+        raise QuotaError("missing_ssh_key", "请填写或生成 SSH 公钥（也可在 Profile 中设置默认公钥）")
+    if not ssh_public_key.startswith(("ssh-rsa", "ssh-ed25519", "ecdsa-sha2-")):
+        raise QuotaError("invalid_ssh_key", "SSH 公钥格式非法：需以 ssh-rsa / ssh-ed25519 / ecdsa-sha2- 开头")
+    assign_ipv6 = 1 if payload.get("assign_ipv6") else 0
 
     # 1. 实例类型与规格
     instance_type = (payload.get("instance_type") or "amd").strip().lower()
@@ -208,6 +228,8 @@ def validate_task_creation(profile_row, payload: dict, client) -> dict:
         "image_id": image["id"],
         "boot_volume_gb": boot_gb,
         "vpus_per_gb": vpus_per_gb,
+        "ssh_public_key": ssh_public_key,
+        "assign_ipv6": assign_ipv6,
         "subnet_id": (payload.get("subnet_id") or "").strip(),
         "retry_interval_secs": int(payload.get("retry_interval_secs") or 60),
         "notify_on_success": 1 if payload.get("notify_on_success", True) else 0,

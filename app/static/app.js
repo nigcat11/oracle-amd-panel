@@ -133,16 +133,16 @@
       const rows = (r.data && r.data.profiles) || [];
       tbody.innerHTML = rows.map(function (p) {
         return "<tr><td>" + p.id + "</td><td>" + esc(p.name) + "</td><td>" + esc(p.region) +
-          "</td><td>" + esc(p.home_region) + "</td><td>" + esc(p.validation_status) +
-          "</td><td>" + p.task_count + "</td></tr>";
-      }).join("") || '<tr><td colspan="6" class="muted">暂无 Profile</td></tr>';
+          "</td><td>" + esc(p.home_region) + "</td><td>" + (p.ssh_public_key ? "已设置" : "未设置") +
+          "</td><td>" + esc(p.validation_status) + "</td><td>" + p.task_count + "</td></tr>";
+      }).join("") || '<tr><td colspan="7" class="muted">暂无 Profile</td></tr>';
     }
 
     form.addEventListener("submit", async function (e) {
       e.preventDefault();
       const data = new FormData(form);
       const payload = {};
-      ["name", "user_ocid", "tenancy_ocid", "fingerprint", "region", "pem"].forEach(function (k) {
+      ["name", "user_ocid", "tenancy_ocid", "fingerprint", "region", "pem", "ssh_public_key"].forEach(function (k) {
         payload[k] = data.get(k);
       });
       const r = await api("/api/profiles", { method: "POST", body: JSON.stringify(payload) });
@@ -355,6 +355,9 @@
       if (!r.ok) { setMsg(document.getElementById("w-msg-1"), (r.data && r.data.message) || "加载可用域失败", false); return; }
       state.ads = (r.data && r.data.availability_domains) || [];
       adSel.innerHTML = state.ads.map(function (a) { return '<option value="' + esc(a.name) + '">' + esc(a.name) + "</option>"; }).join("");
+      const prof = state.profiles.find(function (p) { return p.id === Number(id); });
+      const sshEl = document.getElementById("w-ssh-pub");
+      if (sshEl && prof && prof.ssh_public_key) { sshEl.value = prof.ssh_public_key; }
     });
 
     document.getElementById("w-next-1").addEventListener("click", async function () {
@@ -484,6 +487,29 @@
     });
 
     document.getElementById("w-prev-4").addEventListener("click", function () { goto(3); });
+    document.getElementById("w-ssh-keygen").addEventListener("click", async function () {
+      const msg = document.getElementById("w-ssh-msg");
+      setMsg(msg, "正在生成 ed25519 密钥对…", null);
+      const r = await api("/api/profiles/ssh-keygen", { method: "POST", body: "{}" });
+      if (!r.ok || !r.data) {
+        setMsg(msg, (r.data && r.data.message) || "生成密钥对失败", false);
+        return;
+      }
+      document.getElementById("w-ssh-pub").value = r.data.public_key;
+      try {
+        const blob = new Blob([r.data.private_key], { type: "application/x-pem-file" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "id_ed25519";
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+      } catch (e) { /* 下载失败不影响公钥已填入 */ }
+      setMsg(msg, "已生成并填入公钥；私钥只下载一次，请妥善保存，丢失无法找回。", true);
+    });
+
     document.getElementById("w-submit").addEventListener("click", async function () {
       const m = document.getElementById("w-msg-4");
       syncType();
@@ -501,6 +527,8 @@
             "、内存 " + usedM + "/" + (state.storage.arm_mem_limit || 24) + " GB", false); return;
         }
       }
+      const sshPub = (document.getElementById("w-ssh-pub").value || "").trim();
+      if (!sshPub) { setMsg(m, "请填写或生成 SSH 公钥", false); return; }
       const payload = {
         profile_id: state.selectedProfile,
         display_name: document.getElementById("w-name").value || "free-instance-1",
@@ -512,7 +540,9 @@
         retry_interval_secs: Number(document.getElementById("w-retry").value || 60),
         notify_on_success: document.getElementById("w-notify").checked,
         assign_public_ip: document.getElementById("w-publicip").checked,
+        assign_ipv6: document.getElementById("w-ipv6").checked,
         instance_type: state.instanceType,
+        ssh_public_key: sshPub,
       };
       if (state.instanceType === "arm") {
         payload.ocpus = state.armOcpus;
@@ -520,8 +550,19 @@
       }
       if (!payload.subnet_id) { setMsg(m, "请填写 Subnet OCID", false); return; }
       const r = await api("/api/tasks", { method: "POST", body: JSON.stringify(payload) });
-      if (r.ok) { window.location.href = "/tasks/" + r.data.task.id; }
-      else { setMsg(m, (r.data && r.data.message) || "提交失败", false); }
+      if (r.ok && r.data && r.data.task) {
+        const task = r.data.task;
+        const osName = ((state.image && state.image.operating_system) || "").toLowerCase();
+        const loginUser = osName.indexOf("ubuntu") >= 0 ? "ubuntu" : "opc";
+        const connect = task.public_ip
+          ? ("ssh -i <你的私钥路径> " + loginUser + "@" + task.public_ip)
+          : ("任务已创建（#" + task.id + "），公网 IP 将在实例创建完成后可用；请到 OCI 控制台或任务详情查看，然后执行 ssh -i <你的私钥路径> " + loginUser + "@<公网IP>");
+        m.innerHTML = "<div class='ok'>任务已创建（#" + task.id + "）。</div>" +
+          "<div>连接方式：<code>" + esc(connect) + "</code></div>" +
+          "<div><a href='/tasks/" + task.id + "'>查看任务详情</a></div>";
+      } else {
+        setMsg(m, (r.data && r.data.message) || "提交失败", false);
+      }
     });
 
     syncType();

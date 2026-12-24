@@ -1,7 +1,10 @@
 """OCI Profile 管理 API。"""
+import base64
 import oci
 from fastapi import APIRouter, Request, Depends
 from fastapi.responses import JSONResponse
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from .. import oci_client, quota
 from ..deps import require_api_auth, require_csrf, get_crypto
@@ -10,6 +13,21 @@ from ..db import iso
 router = APIRouter(prefix="/api/profiles", dependencies=[Depends(require_api_auth)])
 
 REQUIRED_FIELDS = ("name", "user_ocid", "tenancy_ocid", "fingerprint", "region", "pem")
+SSH_PREFIXES = ("ssh-rsa", "ssh-ed25519", "ecdsa-sha2-")
+
+
+def _row_get(row, key, default=None):
+    try:
+        if key not in row.keys():
+            return default
+        value = row[key]
+    except Exception:  # noqa: BLE001
+        return default
+    return default if value is None else value
+
+
+def _valid_ssh_key(key: str) -> bool:
+    return bool(key) and key.startswith(SSH_PREFIXES)
 
 
 def _public(row) -> dict:
@@ -18,6 +36,7 @@ def _public(row) -> dict:
         "name": row["name"],
         "region": row["region"],
         "home_region": row["home_region"],
+        "ssh_public_key": _row_get(row, "ssh_public_key", ""),
         "validation_status": row["validation_status"],
         "last_validated_at": row["last_validated_at"],
     }
@@ -44,6 +63,12 @@ async def create_profile(request: Request, sess: dict = Depends(require_api_auth
     name = body["name"].strip()
     if db.one("SELECT id FROM oci_profiles WHERE name=?", (name,)):
         return JSONResponse({"error": "duplicate_name", "message": "Profile 名称已存在"}, status_code=400)
+
+    ssh_public_key = (body.get("ssh_public_key") or "").strip()
+    if ssh_public_key and not _valid_ssh_key(ssh_public_key):
+        return JSONResponse({"error": "invalid_ssh_key",
+                             "message": "SSH 公钥格式非法：需以 ssh-rsa / ssh-ed25519 / ecdsa-sha2- 开头"},
+                            status_code=400)
 
     creds = {
         "id": None,
@@ -86,9 +111,10 @@ async def create_profile(request: Request, sess: dict = Depends(require_api_auth
     with db.session() as conn:
         cur = conn.execute(
             "INSERT INTO oci_profiles(name,user_ocid,tenancy_ocid,fingerprint,region,home_region,"
-            "pem_enc,validation_status,last_validated_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            "pem_enc,ssh_public_key,validation_status,last_validated_at,created_at)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
             (name, creds["user_ocid"], creds["tenancy_ocid"], creds["fingerprint"], submitted,
-             home_region, crypto.encrypt(creds["pem"]), "validated", now, now),
+             home_region, crypto.encrypt(creds["pem"]), ssh_public_key or None, "validated", now, now),
         )
         new_id = cur.lastrowid
     row = db.one("SELECT * FROM oci_profiles WHERE id=?", (new_id,))
@@ -146,6 +172,45 @@ def free_storage(request: Request, profile_id: int, refresh: int = 0):
     data, _cached, _ts = quota.fetch_free_storage(profile_id, client, refresh=bool(refresh))
     data["max_boot_gb"] = quota.allowed_max_boot_gb(data)
     return data
+
+
+@router.post("/ssh-keygen")
+async def ssh_keygen(request: Request, sess: dict = Depends(require_api_auth)):
+    """生成 ed25519 密钥对；私钥仅在响应中返回一次，不落库、不写日志。"""
+    require_csrf(request, sess)
+    key = Ed25519PrivateKey.generate()
+    public_raw = key.public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw
+    )
+    public_key = "ssh-ed25519 " + base64.b64encode(public_raw).decode("ascii") + " oci-panel"
+    private_key = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.OpenSSH,
+        serialization.NoEncryption(),
+    ).decode("utf-8")
+    return {"public_key": public_key, "private_key": private_key}
+
+
+@router.post("/{profile_id}/ssh-key")
+async def update_profile_ssh_key(request: Request, profile_id: int,
+                                 sess: dict = Depends(require_api_auth)):
+    require_csrf(request, sess)
+    db = request.app.state.db
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "bad_request", "message": "请求体必须为 JSON"}, status_code=400)
+    ssh_public_key = (body.get("ssh_public_key") or "").strip()
+    if not _valid_ssh_key(ssh_public_key):
+        return JSONResponse({"error": "invalid_ssh_key",
+                             "message": "SSH 公钥格式非法：需以 ssh-rsa / ssh-ed25519 / ecdsa-sha2- 开头"},
+                            status_code=400)
+    row = db.one("SELECT id FROM oci_profiles WHERE id=?", (profile_id,))
+    if row is None:
+        return JSONResponse({"error": "profile_not_found", "message": "Profile 不存在"}, status_code=404)
+    with db.session() as conn:
+        conn.execute("UPDATE oci_profiles SET ssh_public_key=? WHERE id=?", (ssh_public_key, profile_id))
+    return {"ok": True, "ssh_public_key": ssh_public_key}
 
 
 @router.delete("/{profile_id}")

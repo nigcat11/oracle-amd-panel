@@ -97,16 +97,21 @@ def new_memory_db():
     return db
 
 
+FAKE_SSH_PUBLIC_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeFixtureKeyOnlyForTests oci-panel"
+
+
 def insert_profile(db, crypto, name="default", region="us-ashburn-1",
-                   home_region="us-ashburn-1", validation_status="validated"):
+                   home_region="us-ashburn-1", validation_status="validated",
+                   ssh_public_key=FAKE_SSH_PUBLIC_KEY):
     now = iso()
     with db.session() as conn:
         cur = conn.execute(
             "INSERT INTO oci_profiles(name,user_ocid,tenancy_ocid,fingerprint,region,home_region,"
-            "pem_enc,validation_status,last_validated_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            "pem_enc,ssh_public_key,validation_status,last_validated_at,created_at)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
             (name, "ocid1.user.oc1..fixture", "ocid1.tenancy.oc1..fixture",
              "aa:bb:cc:dd", region, home_region, crypto.encrypt(FAKE_PEM),
-             validation_status, now, now),
+             ssh_public_key, validation_status, now, now),
         )
         return cur.lastrowid
 

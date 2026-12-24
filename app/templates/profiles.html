@@ -24,6 +24,9 @@
       <p class="muted">可手动粘贴，或上传 .pem 私钥文件自动导入（私钥不会上传到其它地方，仅在浏览器本地读取后填入）。也支持把文件拖拽到此处。</p>
       <p id="pem-file-status" class="msg" role="status"></p>
     </div>
+    <label class="full">SSH 公钥（可选，作为该 Profile 默认公钥；向导未填写时会回退使用）
+      <textarea name="ssh_public_key" rows="2" placeholder="ssh-ed25519 AAAA... oci-panel"></textarea>
+    </label>
     <div class="full actions"><button class="primary" type="submit">保存并校验</button></div>
     <div id="profile-msg" class="msg full" role="alert"></div>
   </form>
@@ -32,7 +35,7 @@
 <section class="card">
   <h2>已保存 Profile</h2>
   <table id="profiles-table">
-    <thead><tr><th>ID</th><th>名称</th><th>Region</th><th>Home Region</th><th>校验状态</th><th>任务数</th></tr></thead>
+    <thead><tr><th>ID</th><th>名称</th><th>Region</th><th>Home Region</th><th>SSH 公钥</th><th>校验状态</th><th>任务数</th></tr></thead>
     <tbody></tbody>
   </table>
 </section>

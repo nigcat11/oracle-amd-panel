@@ -365,7 +365,8 @@ class RealOciClient:
 
     def launch_instance(self, compartment_id, availability_domain, image_id,
                         boot_volume_gb, subnet_id, display_name, assign_public_ip=True,
-                        shape=SHAPE_AMD, ocpus=None, memory_gb=None, vpus_per_gb=VPUS_DEFAULT):
+                        shape=SHAPE_AMD, ocpus=None, memory_gb=None, vpus_per_gb=VPUS_DEFAULT,
+                        ssh_public_key=None, assign_ipv6_ip=False):
         from oci.core.models import (
             LaunchInstanceDetails,
             InstanceSourceViaImageDetails,
@@ -380,6 +381,7 @@ class RealOciClient:
                     ocpus=float(ocpus or 1),
                     memory_in_gbs=float(memory_gb or 1),
                 )
+            metadata = {"ssh_authorized_keys": ssh_public_key} if ssh_public_key else None
             details = LaunchInstanceDetails(
                 compartment_id=compartment_id,
                 availability_domain=availability_domain,
@@ -387,6 +389,7 @@ class RealOciClient:
                 shape_config=shape_config,
                 display_name=display_name,
                 subnet_id=subnet_id,
+                metadata=metadata,
                 source_details=InstanceSourceViaImageDetails(
                     image_id=image_id,
                     boot_volume_size_in_gbs=boot_volume_gb,
@@ -396,9 +399,29 @@ class RealOciClient:
                 create_vnic_details=CreateVnicDetails(
                     subnet_id=subnet_id,
                     assign_public_ip=assign_public_ip,
+                    assign_ipv6_ip=assign_ipv6_ip,
                 ),
             )
             return cc.launch_instance(details).data
+
+    def get_instance_public_ip(self, instance_ocid):
+        """best-effort 获取实例主网卡公网 IP；拿不到返回 None。"""
+        with self._config() as cfg:
+            cc = oci.core.ComputeClient(cfg)
+            vn = oci.core.VirtualNetworkClient(cfg)
+            tenancy = self.profile["tenancy_ocid"]
+            resp = oci.pagination.list_call_get_all_results(
+                cc.list_vnic_attachments, compartment_id=tenancy, instance_id=instance_ocid
+            )
+            for att in resp.data:
+                vnic_id = getattr(att, "vnic_id", None)
+                if not vnic_id:
+                    continue
+                vnic = vn.get_vnic(vnic_id).data
+                public_ip = getattr(vnic, "public_ip", None)
+                if public_ip:
+                    return public_ip
+        return None
 
 
 def _filter_images(images, shape=None) -> list:
@@ -468,7 +491,8 @@ class FakeOciClient:
                  scope="multi_compartment", amd_count=0, launch_effects=None,
                  storage_error=None, success_ocid="ocid1.instance.oc1..fakeFIXTURE0001",
                  arm_images=None, arm_instances=None,
-                 arm_ocpus_used=None, arm_mem_used=None, arm_instance_count=None):
+                 arm_ocpus_used=None, arm_mem_used=None, arm_instance_count=None,
+                 public_ip=None):
         self.home_region = home_region
         self.region = region
         self.availability_domains = availability_domains or ["AD-1", "AD-2", "AD-3"]
@@ -518,9 +542,14 @@ class FakeOciClient:
         self.launch_effects = collections.deque(launch_effects) if launch_effects else collections.deque(["success"])
         self.storage_error = storage_error
         self.success_ocid = success_ocid
+        self.public_ip = public_ip
         self.calls = collections.Counter()
         self.last_launch = None
         self.last_images_shape = None
+
+    def get_instance_public_ip(self, instance_ocid):
+        self.calls["get_instance_public_ip"] += 1
+        return self.public_ip
 
     def get_home_region(self):
         self.calls["get_home_region"] += 1
