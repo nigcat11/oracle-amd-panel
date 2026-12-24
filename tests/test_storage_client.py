@@ -60,10 +60,12 @@ class _FakeBlockstorageClient:
     def __init__(self, config=None):
         pass
 
-    def list_boot_volumes(self, *args, **kwargs):
+    def list_boot_volumes(self, **kwargs):
+        assert kwargs.get("compartment_id"), "compartment_id 必须用关键字传入"
         return SimpleNamespace(data=[SimpleNamespace(size_in_gbs=30)])
 
-    def list_volumes(self, *args, **kwargs):
+    def list_volumes(self, **kwargs):
+        assert kwargs.get("compartment_id"), "compartment_id 必须用关键字传入"
         return SimpleNamespace(data=[SimpleNamespace(size_in_gbs=20)])
 
 

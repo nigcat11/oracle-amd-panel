@@ -251,14 +251,15 @@ class RealOciClient:
 
     def _sum_storage(self, blockstorage_client, compartment_id):
         # 注意：list_boot_volumes / list_volumes 属于 oci.core.BlockstorageClient，
-        # ComputeClient 并无这两个方法。
+        # ComputeClient 并无这两个方法；且 oci 2.167.3 中这两个方法只接受关键字参数，
+        # compartment_id 必须用关键字传入（位置传参会报 "takes 1 positional argument"）。
         used = 0
         boots = oci.pagination.list_call_get_all_results(
-            blockstorage_client.list_boot_volumes, compartment_id
+            blockstorage_client.list_boot_volumes, compartment_id=compartment_id
         )
         used += sum(int(getattr(v, "size_in_gbs", 0) or 0) for v in boots.data)
         vols = oci.pagination.list_call_get_all_results(
-            blockstorage_client.list_volumes, compartment_id
+            blockstorage_client.list_volumes, compartment_id=compartment_id
         )
         used += sum(int(getattr(v, "size_in_gbs", 0) or 0) for v in vols.data)
         return used
