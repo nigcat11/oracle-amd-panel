@@ -6,6 +6,7 @@ from ..notifier import (
     SmtpSender, GraphSender, SmtpSendError, build_message, build_authorize_url,
 )
 from ..oauth_state import create_state
+from .. import settings_store
 from ..deps import require_api_auth, require_csrf, get_crypto
 from ..db import iso
 
@@ -194,9 +195,45 @@ def get_smtp(request: Request):
             "auth_method": _row_get(r, "auth_method", "password"),
             "oauth_client_id": _row_get(r, "oauth_client_id", ""),
             "oauth_token_url": _row_get(r, "oauth_token_url", ""),
+            "updated_at": _row_get(r, "updated_at", ""),
         }
         result.append(item)
     return {"configs": result}
+
+
+@router.get("/settings")
+def get_error_notify_settings(request: Request):
+    return settings_store.get_error_notify_settings(request.app.state.db)
+
+
+@router.post("/settings")
+async def save_error_notify_settings(request: Request, sess: dict = Depends(require_api_auth)):
+    require_csrf(request, sess)
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "bad_request", "message": "请求体必须为 JSON"}, status_code=400)
+
+    raw_enabled = body.get("error_notify_enabled", body.get("enabled", True))
+    if isinstance(raw_enabled, str):
+        enabled = raw_enabled.strip().lower() in ("1", "true", "yes", "on")
+    else:
+        enabled = bool(raw_enabled)
+    try:
+        min_errors = int(body.get("error_notify_min_errors", body.get("min_errors", 3)))
+    except (TypeError, ValueError):
+        return JSONResponse({"error": "invalid_min_errors", "message": "每累计错误数必须为整数"}, status_code=400)
+    try:
+        interval = int(body.get("error_notify_interval_minutes", body.get("interval", 30)))
+    except (TypeError, ValueError):
+        return JSONResponse({"error": "invalid_interval", "message": "提醒间隔分钟必须为整数"}, status_code=400)
+    if min_errors < 1:
+        return JSONResponse({"error": "invalid_min_errors", "message": "每累计错误数必须 ≥ 1"}, status_code=400)
+    if interval < 1:
+        return JSONResponse({"error": "invalid_interval", "message": "提醒间隔分钟必须 ≥ 1"}, status_code=400)
+
+    settings_store.set_error_notify_settings(request.app.state.db, enabled, min_errors, interval)
+    return settings_store.get_error_notify_settings(request.app.state.db)
 
 
 @router.post("/smtp/test")

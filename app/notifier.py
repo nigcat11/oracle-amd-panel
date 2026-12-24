@@ -6,6 +6,7 @@
 """
 import ssl
 import json
+import time
 import base64
 import smtplib
 import sqlite3
@@ -326,6 +327,19 @@ class FakeSender:
         self.sent.append({"config": config, "subject": subject, "text": text, "html": html})
 
 
+ERROR_KIND_CN = {
+    "capacity": "容量不足",
+    "rate_limit": "限流",
+    "transient": "瞬时",
+    "transient_5xx": "瞬时",
+    "transient_network": "瞬时",
+    "hard": "硬错误",
+    "quota": "配额",
+    "auth": "认证",
+    "not_found": "资源不存在",
+}
+
+
 def build_message(event_type: str, payload: dict):
     if event_type == "task_created":
         subject = "[OCI 面板] 免费 AMD 实例创建成功 #{}".format(payload.get("task_id"))
@@ -340,6 +354,27 @@ def build_message(event_type: str, payload: dict):
             "启动卷：{} GB".format(payload.get("boot_volume_gb")),
             "",
             "提示：终止实例默认保留启动卷，请确认总存储未超过 200 GB。",
+        ]
+    elif event_type == "task_error":
+        kind = payload.get("error_kind") or ""
+        kind_cn = payload.get("error_kind_cn") or ERROR_KIND_CN.get(kind, kind or "未知")
+        subject = "[OCI 面板] 任务错误提醒 #{}（{}）".format(
+            payload.get("task_id"), payload.get("display_name") or "-")
+        lines = [
+            "任务错误提醒（多次重试中出现错误，仍在重试）。",
+            "任务 ID：{}".format(payload.get("task_id")),
+            "实例名称：{}".format(payload.get("display_name", "")),
+            "实例类型：{}".format(payload.get("instance_type", "")),
+            "可用域：{}".format(payload.get("availability_domain", "")),
+            "镜像：{}".format(payload.get("image_id", "")),
+            "当前状态：{}".format(payload.get("state", "")),
+            "已尝试次数：{}".format(payload.get("attempts", "-")),
+            "错误分类：{}".format(kind_cn),
+            "OCI 错误码：{}".format(payload.get("oci_code", "")),
+            "错误信息：{}".format(payload.get("message", "")),
+            "建议操作：{}".format(payload.get("suggestion", "")),
+            "下次重试时间：{}".format(payload.get("next_retry_at", "-")),
+            "发生时间：{}".format(payload.get("occurred_at", "")),
         ]
     else:
         subject = "[OCI 面板] 免费 AMD 实例创建失败 #{}".format(payload.get("task_id"))
@@ -377,7 +412,11 @@ class Notifier:
         self.max_retries = max_retries
 
     def enqueue(self, task_id, event_type: str, payload: dict) -> str:
-        key = "{}:{}".format(task_id, event_type)
+        if event_type == "task_error":
+            # 错误提醒为节流多次通知，需保证每次唯一（避免唯一键去重）
+            key = "{}:task_error:{}".format(task_id, time.time_ns())
+        else:
+            key = "{}:{}".format(task_id, event_type)
         now = iso()
         try:
             with self.db.session() as conn:

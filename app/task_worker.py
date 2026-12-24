@@ -5,7 +5,9 @@ import traceback
 
 from . import oci_client
 from . import quota
-from .db import iso, utcnow
+from . import settings_store
+from .notifier import ERROR_KIND_CN
+from .db import iso, utcnow, parse_iso
 
 
 def capacity_delay(base: int, consecutive: int, jitter: bool = True) -> float:
@@ -57,6 +59,7 @@ def _mark_retry(db, task_id, counter_field, counter_value, result, delay_secs,
             (counter_value, next_at, when_iso, (message or "")[:1000], task_id),
         )
     _insert_attempt(db, task_id, result, code, message, when_iso)
+    return next_at
 
 
 def _mark_failed(db, task_id, code, message, when_iso):
@@ -83,6 +86,55 @@ def _enqueue(notifier, task_id, event_type, payload):
     if notifier is None:
         return
     notifier.enqueue(task_id, event_type, payload)
+
+
+def _maybe_error_notify(db, notifier, task, kind, code, message, now_iso, next_retry_at):
+    """运行中任务错误节流通知：累计 N 个错误或每 M 分钟提醒一次。"""
+    if notifier is None:
+        return
+    settings = settings_store.get_error_notify_settings(db)
+    if not settings["enabled"]:
+        return
+    row = db.one("SELECT * FROM tasks WHERE id=?", (task["id"],))
+    if row is None:
+        return
+    count = int(_task_val(row, "error_notify_count", 0) or 0) + 1
+    last_at = _task_val(row, "error_notify_last_at") or row["created_at"]
+    try:
+        elapsed_min = (parse_iso(now_iso) - parse_iso(last_at)).total_seconds() / 60.0
+    except Exception:  # noqa: BLE001
+        elapsed_min = 0
+    triggered = count >= settings["min_errors"] or elapsed_min >= settings["interval"]
+
+    if not triggered:
+        with db.session() as conn:
+            conn.execute("UPDATE tasks SET error_notify_count=? WHERE id=?", (count, row["id"]))
+        return
+
+    attempts_row = db.one("SELECT COUNT(*) AS c FROM task_attempts WHERE task_id=?", (row["id"],))
+    payload = {
+        "task_id": row["id"],
+        "display_name": row["display_name"],
+        "instance_type": _task_val(row, "instance_type", "amd"),
+        "shape": _task_val(row, "shape", ""),
+        "availability_domain": row["availability_domain"],
+        "image_id": row["image_id"],
+        "state": row["state"],
+        "attempts": attempts_row["c"] if attempts_row else 0,
+        "error_kind": kind,
+        "error_kind_cn": ERROR_KIND_CN.get(kind, kind),
+        "oci_code": code,
+        "message": message or "",
+        "suggestion": _suggestion_for(kind),
+        "next_retry_at": next_retry_at or "",
+        "occurred_at": now_iso,
+    }
+    notifier.enqueue(row["id"], "task_error", payload)
+    with db.session() as conn:
+        conn.execute(
+            "UPDATE tasks SET error_notify_count=0, error_notify_last_at=? WHERE id=?",
+            (now_iso, row["id"]),
+        )
 
 
 def run_due_tasks(db, crypto, notifier=None, now=None) -> int:
@@ -161,12 +213,14 @@ def run_due_tasks(db, crypto, notifier=None, now=None) -> int:
             base = int(task["retry_interval_secs"] or 60)
             if kind == "capacity":
                 n = int(task["consecutive_capacity"]) + 1
-                _mark_retry(db, task["id"], "consecutive_capacity", n,
-                            "capacity_retry", capacity_delay(base, n), now_iso, code, message)
+                next_at = _mark_retry(db, task["id"], "consecutive_capacity", n,
+                                      "capacity_retry", capacity_delay(base, n), now_iso, code, message)
+                _maybe_error_notify(db, notifier, task, "capacity", code, message, now_iso, next_at)
             elif kind == "rate_limit":
                 n = int(task["consecutive_429"]) + 1
-                _mark_retry(db, task["id"], "consecutive_429", n,
-                            "429_backoff", rate_limit_delay(base, n), now_iso, code, message)
+                next_at = _mark_retry(db, task["id"], "consecutive_429", n,
+                                      "429_backoff", rate_limit_delay(base, n), now_iso, code, message)
+                _maybe_error_notify(db, notifier, task, "rate_limit", code, message, now_iso, next_at)
             elif kind in ("transient_5xx", "transient_network"):
                 n = int(task["consecutive_transient"]) + 1
                 if n > 5:
@@ -177,8 +231,9 @@ def run_due_tasks(db, crypto, notifier=None, now=None) -> int:
                         "suggestion": "连续瞬时错误超过 5 次，请检查网络与 OCI 服务状态",
                     })
                 else:
-                    _mark_retry(db, task["id"], "consecutive_transient", n,
-                                "transient_retry", transient_delay(base, n), now_iso, code, message)
+                    next_at = _mark_retry(db, task["id"], "consecutive_transient", n,
+                                          "transient_retry", transient_delay(base, n), now_iso, code, message)
+                    _maybe_error_notify(db, notifier, task, kind, code, message, now_iso, next_at)
             else:  # hard / quota / auth / not_found
                 _mark_failed(db, task["id"], code, message, now_iso)
                 _enqueue(notifier, task["id"], "task_failed", {
@@ -192,6 +247,11 @@ def run_due_tasks(db, crypto, notifier=None, now=None) -> int:
 
 def _suggestion_for(kind: str) -> str:
     return {
+        "capacity": "当前可用域容量不足，任务会自动持续重试；如长期失败可尝试更换可用域",
+        "rate_limit": "请求被 OCI 限流，任务会指数退避重试，请稍候",
+        "transient": "遇到瞬时错误，任务会自动重试；请留意网络与 OCI 服务状态",
+        "transient_5xx": "遇到瞬时错误，任务会自动重试；请留意网络与 OCI 服务状态",
+        "transient_network": "遇到网络瞬时错误，任务会自动重试；请检查网络连通性",
         "quota": "免费配额已用完，请到 OCI 控制台确认或删除不需要的实例/卷后重试",
         "auth": "认证失败，请检查 API 密钥（User OCID、Fingerprint、PEM、Region）",
         "not_found": "资源不存在，请检查 subnet / image / AD 是否仍然有效",

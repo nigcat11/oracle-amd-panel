@@ -582,6 +582,80 @@
     const smtpFields = document.getElementById("smtp-smtp-fields");
     const graphNote = document.getElementById("smtp-graph-note");
     const tokenUrlInput = form.querySelector('input[name="oauth_token_url"]');
+    const currentEl = document.getElementById("smtp-current");
+    const saveBtn = document.getElementById("smtp-save");
+    const errForm = document.getElementById("err-form");
+    const errEnabled = document.getElementById("err-enabled");
+    const errMin = document.getElementById("err-min");
+    const errInterval = document.getElementById("err-interval");
+    const errMsg = document.getElementById("err-msg");
+
+    function setField(name, value) {
+      const el = form.querySelector('[name="' + name + '"]');
+      if (!el) return;
+      if (el.type === "checkbox") { el.checked = !!value; }
+      else if (value !== undefined && value !== null) { el.value = value; }
+    }
+
+    async function loadConfig() {
+      const r = await api("/api/notifications/smtp");
+      if (!r.ok) return;
+      const cfg = (r.data && r.data.configs && r.data.configs[0]) || null;
+      if (!cfg) {
+        if (currentEl) currentEl.textContent = "尚未配置";
+        if (saveBtn) saveBtn.textContent = "新建配置";
+        return;
+      }
+      setField("name", cfg.name);
+      setField("delivery_method", cfg.delivery_method || "smtp");
+      setField("host", cfg.host);
+      setField("port", cfg.port);
+      setField("encryption", cfg.encryption);
+      setField("username", cfg.username);
+      setField("auth_method", cfg.auth_method || "password");
+      setField("oauth_client_id", cfg.oauth_client_id);
+      setField("oauth_token_url", cfg.oauth_token_url);
+      setField("from_addr", cfg.from_addr);
+      setField("to_addrs", cfg.to_addrs);
+      setField("enabled", cfg.enabled);
+      // 密码 / Client Secret / Refresh Token 一律留空（占位“留空表示不修改”），不回显
+      syncDelivery();
+      if (saveBtn) saveBtn.textContent = "保存修改";
+      if (currentEl) {
+        const dm = cfg.delivery_method === "graph" ? "Microsoft Graph" : "SMTP";
+        const hostText = cfg.delivery_method === "graph" ? "Graph (graph.microsoft.com)" : (cfg.host || "-");
+        currentEl.innerHTML = "当前配置：" + esc(cfg.name) + " ｜ 发送方式 " + esc(dm) +
+          " ｜ " + esc(hostText) + " ｜ 发件人 " + esc(cfg.from_addr || "-") +
+          " ｜ 收件人 " + esc(cfg.to_addrs || "-") + " ｜ " + (cfg.enabled ? "已启用" : "未启用") +
+          " ｜ 上次结果 " + esc(cfg.last_result || "-") +
+          (cfg.updated_at ? (" @ " + esc(cfg.updated_at)) : "");
+      }
+    }
+
+    async function loadErrSettings() {
+      const r = await api("/api/notifications/settings");
+      if (!r.ok) return;
+      const d = r.data || {};
+      if (errEnabled) errEnabled.checked = !!d.enabled;
+      if (errMin) errMin.value = d.min_errors || 3;
+      if (errInterval) errInterval.value = d.interval || 30;
+    }
+
+    if (errForm) {
+      errForm.addEventListener("submit", async function (e) {
+        e.preventDefault();
+        const payload = {
+          error_notify_enabled: !!errEnabled.checked,
+          error_notify_min_errors: Number(errMin.value),
+          error_notify_interval_minutes: Number(errInterval.value),
+        };
+        const r = await api("/api/notifications/settings", {
+          method: "POST", body: JSON.stringify(payload),
+        });
+        if (r.ok) { setMsg(errMsg, "错误通知设置已保存", true); loadErrSettings(); }
+        else { setMsg(errMsg, (r.data && r.data.message) || "保存失败", false); }
+      });
+    }
 
     function syncAuth() {
       const graph = deliverySel && deliverySel.value === "graph";
@@ -627,7 +701,7 @@
     form.addEventListener("submit", async function (e) {
       e.preventDefault();
       const r = await api("/api/notifications/smtp", { method: "POST", body: JSON.stringify(payloadFromForm()) });
-      if (r.ok) { setMsg(msgEl, "配置已保存", true); loadLogs(); }
+      if (r.ok) { setMsg(msgEl, "配置已保存/已更新", true); loadConfig(); loadLogs(); }
       else { setMsg(msgEl, (r.data && r.data.message) || "保存失败", false); }
     });
 
@@ -651,6 +725,8 @@
           "</td><td>" + esc(l.last_error || "-") + "</td></tr>";
       }).join("") || '<tr><td colspan="6" class="muted">暂无记录</td></tr>';
     }
+    loadErrSettings();
+    loadConfig();
     loadLogs();
   }
 

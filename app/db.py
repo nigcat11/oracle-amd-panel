@@ -76,6 +76,8 @@ CREATE TABLE IF NOT EXISTS tasks (
   ssh_public_key TEXT,
   assign_ipv6 INTEGER NOT NULL DEFAULT 0,
   public_ip TEXT,
+  error_notify_count INTEGER NOT NULL DEFAULT 0,
+  error_notify_last_at TEXT,
   state TEXT NOT NULL,
   instance_ocid TEXT,
   last_error TEXT,
@@ -149,6 +151,8 @@ TASK_COLUMN_MIGRATIONS = {
     "ssh_public_key": "TEXT",
     "assign_ipv6": "INTEGER NOT NULL DEFAULT 0",
     "public_ip": "TEXT",
+    "error_notify_count": "INTEGER NOT NULL DEFAULT 0",
+    "error_notify_last_at": "TEXT",
 }
 
 

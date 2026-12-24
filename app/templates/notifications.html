@@ -7,7 +7,8 @@
 <p><a class="btn-link" href="/notifications/oauth">🔑 用浏览器授权获取 Token</a></p>
 
 <section class="card">
-  <h2>SMTP 配置</h2>
+  <h2>SMTP / Graph 配置</h2>
+  <p id="smtp-current" class="muted">尚未配置</p>
   <form id="smtp-form" class="grid">
     <label>配置名称 <input name="name" value="default"></label>
     <label>发送方式
@@ -56,9 +57,21 @@
     <label class="inline full"><input type="checkbox" name="enabled" checked> 启用此配置</label>
     <div class="full actions">
       <button type="button" id="smtp-test">发送测试邮件</button>
-      <button type="submit" class="primary">保存配置</button>
+      <button type="submit" class="primary" id="smtp-save">新建配置</button>
     </div>
     <div id="smtp-msg" class="msg full"></div>
+  </form>
+</section>
+
+<section class="card">
+  <h2>错误通知设置</h2>
+  <p class="muted">运行中任务重试出错（容量不足 / 限流 / 瞬时错误）时，按“累计错误数”或“时间间隔”节流发送详细提醒；终止性失败仍单独发送一次失败通知。</p>
+  <form id="err-form" class="grid">
+    <label class="inline full"><input type="checkbox" id="err-enabled" checked> 启用错误通知</label>
+    <label>每累计多少个错误提醒一次（默认 3）<input type="number" id="err-min" min="1" step="1" value="3"></label>
+    <label>或每多少分钟提醒一次（默认 30）<input type="number" id="err-interval" min="1" step="1" value="30"></label>
+    <div class="full actions"><button type="submit" class="primary" id="err-save">保存错误通知设置</button></div>
+    <div id="err-msg" class="msg full"></div>
   </form>
 </section>
 
